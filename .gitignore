@@ -1,0 +1,48 @@
+# .NET / Visual Studio / Rider / VS Code
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+*.DotSettings.user
+TestResults/
+BenchmarkDotNet.Artifacts/
+coverage/
+*.coverage
+*.coveragexml
+*.trx
+
+# Packages & local caches
+*.nupkg
+*.snupkg
+*.spider
+.nuget/
+
+# Large benchmark outputs & local runtime scratch
+benchmarks/results/**/raw/*.bin
+benchmarks/results/**/raw/*.seg
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+logs/
+*.log
+
+# Secrets & local env
+.env
+.env.*
+appsettings.Local.json
+appsettings.*.Local.json
+*.pfx
+*.key
+*.pem
+
+# OS
+.DS_Store
+Thumbs.db
