@@ -1,4 +1,9 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("Crawler.Tests.Contract")]
+[assembly: InternalsVisibleTo("Crawler.Tests.Integration")]
+[assembly: InternalsVisibleTo("Crawler.Tests.Fault")]
 
 namespace Crawler.Persistence.PostgreSql;
 

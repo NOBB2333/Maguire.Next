@@ -14,14 +14,33 @@ public sealed record ClaimedTask(
     AttemptEpoch LeaseEpoch,
     DateTimeOffset LeaseUntilUtc,
     TaskSpec Spec,
-    int AttemptCount);
+    int AttemptCount,
+    PolicyRevision RunRevision = default);
 
 /// <summary>
 /// Single task submission item combining durable <see cref="TaskSpec"/> with its exact <see cref="DedupKey"/>.
 /// </summary>
 public sealed record TaskSubmissionItem(
     TaskSpec Spec,
-    DedupKey? DedupKey = null);
+    DedupKey? DedupKey = null,
+    GlobalTaskId? ExplicitTaskId = null,
+    TaskState InitialState = TaskState.Ready,
+    int MaxAttempts = 3);
+
+/// <summary>
+/// Categorized admission outcome for a single submitted task.
+/// </summary>
+public enum TaskSubmissionStatus
+{
+    /// <summary>Task was newly accepted and persisted.</summary>
+    Accepted = 0,
+
+    /// <summary>Task matched an existing exact deduplication key and was suppressed.</summary>
+    Duplicate = 1,
+
+    /// <summary>Task was rejected due to Run state, validation, or policy constraints.</summary>
+    Rejected = 2,
+}
 
 /// <summary>
 /// Per-item acknowledgment returned by <see cref="IFrontierStore.SubmitAsync"/>.
@@ -30,7 +49,33 @@ public sealed record TaskSubmissionResult(
     GlobalTaskId? TaskId,
     bool Accepted,
     bool IsDuplicate,
-    string? RejectionReason = null);
+    string? RejectionReason = null)
+{
+    /// <summary>Gets the normalized admission status for this item.</summary>
+    public TaskSubmissionStatus Status => Accepted
+        ? TaskSubmissionStatus.Accepted
+        : IsDuplicate
+            ? TaskSubmissionStatus.Duplicate
+            : TaskSubmissionStatus.Rejected;
+}
+
+/// <summary>
+/// Categorized fencing and commit outcome for a single item inside <see cref="IFrontierStore.CommitBatchAsync"/>.
+/// </summary>
+public enum CommitItemStatus
+{
+    /// <summary>Commit passed all lease and Run policy fences and persisted atomically.</summary>
+    Accepted = 0,
+
+    /// <summary>Commit matched an already-committed attempt with the same worker, epoch, and idempotency key.</summary>
+    IdempotentReplay = 1,
+
+    /// <summary>Commit was rejected due to stale epoch, mismatched owner, expired lease, or Run pause/cancel fence (R03).</summary>
+    FencedRejected = 2,
+
+    /// <summary>Target task identifier was not found in the specified Run.</summary>
+    NotFound = 3,
+}
 
 /// <summary>
 /// Single task commit record within an atomic batch commit (TECHNICAL-SPEC.md §5.2, §8.1).
@@ -61,7 +106,8 @@ public sealed record CommitItemResult(
     TaskState ResultingState,
     int AcceptedChildTasks,
     int DuplicateChildTasks,
-    string? RejectionReason = null);
+    string? RejectionReason = null,
+    CommitItemStatus Status = CommitItemStatus.Accepted);
 
 /// <summary>
 /// Lease renewal tuple specifying task identity and expected fencing epoch.
@@ -101,10 +147,235 @@ public sealed record FrontierProgressSnapshot(
     bool AllProducersSealed);
 
 /// <summary>
+/// Durable half-open identifier block [<see cref="StartId"/>, <see cref="EndExclusive"/>) reserved by an <see cref="IIdRangeAuthority"/>
+/// for Hi/Lo <see cref="GlobalTaskId"/> allocation (TECHNICAL-SPEC.md §6.1.2).
+/// </summary>
+public readonly record struct IdRange
+{
+    /// <summary>Initializes a validated half-open identifier block.</summary>
+    public IdRange(long startId, long endExclusive)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(startId);
+        if (endExclusive <= startId)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(endExclusive),
+                endExclusive,
+                $"EndExclusive ({endExclusive}) must be strictly greater than StartId ({startId}).");
+        }
+
+        StartId = startId;
+        EndExclusive = endExclusive;
+    }
+
+    /// <summary>Gets the inclusive starting task ID (&gt; 0).</summary>
+    public long StartId { get; }
+
+    /// <summary>Gets the exclusive ending task ID (&gt; <see cref="StartId"/>).</summary>
+    public long EndExclusive { get; }
+
+    /// <summary>Gets the total number of IDs in this block.</summary>
+    public long Count => EndExclusive - StartId;
+}
+
+/// <summary>
+/// Durable monotonic ID range authority backing Hi/Lo <see cref="IIdAllocator"/> implementations (TECHNICAL-SPEC.md §6.1.2).
+/// </summary>
+public interface IIdRangeAuthority
+{
+    /// <summary>
+    /// Atomically reserves a strictly monotonic half-open range of <paramref name="blockSize"/> positive 64-bit IDs
+    /// for <paramref name="idNamespace"/> and commits before returning.
+    /// </summary>
+    ValueTask<IdRange> AllocateRangeAsync(string idNamespace, long blockSize, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Exception thrown when a control-plane Run transition fails optimistic <see cref="PolicyRevision"/> compare-and-swap fencing.
+/// </summary>
+public sealed class PolicyRevisionMismatchException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of <see cref="PolicyRevisionMismatchException"/>.</summary>
+    public PolicyRevisionMismatchException()
+        : base("Run policy revision mismatch.")
+    {
+    }
+
+    /// <summary>Initializes a new instance of <see cref="PolicyRevisionMismatchException"/> with a custom message.</summary>
+    public PolicyRevisionMismatchException(string message)
+        : base(message)
+    {
+    }
+
+    /// <summary>Initializes a new instance of <see cref="PolicyRevisionMismatchException"/> with a message and inner exception.</summary>
+    public PolicyRevisionMismatchException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+
+    /// <summary>Initializes a new instance of <see cref="PolicyRevisionMismatchException"/> with revision diagnostics.</summary>
+    public PolicyRevisionMismatchException(RunId runId, PolicyRevision expectedRevision, PolicyRevision actualRevision)
+        : base($"Policy revision mismatch for Run '{runId}': expected {expectedRevision}, actual {actualRevision}.")
+    {
+        RunId = runId;
+        ExpectedRevision = expectedRevision;
+        ActualRevision = actualRevision;
+    }
+
+    /// <summary>Gets the Run identifier whose revision failed comparison.</summary>
+    public RunId RunId { get; }
+
+    /// <summary>Gets the caller's expected revision.</summary>
+    public PolicyRevision ExpectedRevision { get; }
+
+    /// <summary>Gets the authoritative revision persisted in storage.</summary>
+    public PolicyRevision ActualRevision { get; }
+}
+
+/// <summary>
+/// Authoritative durable task record returned by Frontier query operations.
+/// </summary>
+public sealed record TaskRecord(
+    GlobalTaskId TaskId,
+    RunId RunId,
+    PartitionId PartitionId,
+    TaskState State,
+    long LeaseEpoch,
+    WorkerId? LeaseOwner,
+    DateTimeOffset? LeaseUntilUtc,
+    DateTimeOffset AvailableAtUtc,
+    int AttemptCount,
+    int MaxAttempts,
+    TaskSpec Spec,
+    DateTimeOffset CreatedAtUtc,
+    DateTimeOffset UpdatedAtUtc);
+
+/// <summary>
+/// Authoritative persisted business result record returned by Frontier result queries.
+/// </summary>
+public sealed record StoredResultRecord(
+    long ResultSequence,
+    RunId RunId,
+    GlobalTaskId TaskId,
+    string ResultKey,
+    string SchemaName,
+    int SchemaVersion,
+    ReadOnlyMemory<byte> PayloadUtf8,
+    string? BusinessKey,
+    string? ContentHash,
+    DateTimeOffset CreatedAtUtc);
+
+/// <summary>
+/// Authoritative persisted checkpoint record for a durable task.
+/// </summary>
+public sealed record StoredCheckpointRecord(
+    GlobalTaskId TaskId,
+    string CheckpointKind,
+    long Version,
+    ReadOnlyMemory<byte> PayloadUtf8,
+    string? Cursor,
+    DateTimeOffset UpdatedAtUtc);
+
+/// <summary>
+/// Authoritative ingress producer registration and seal status controlling unknown-total Run completion (TECHNICAL-SPEC.md §5.2).
+/// </summary>
+public sealed record ProducerRecord(
+    RunId RunId,
+    string ProducerId,
+    long Generation,
+    bool IsSealed,
+    DateTimeOffset? SealedAtUtc,
+    DateTimeOffset UpdatedAtUtc);
+
+/// <summary>
+/// Outcome of attempting to finalize a finite Run after evaluating producer seals, pending work, and terminal failure counts.
+/// </summary>
+public sealed record RunFinalizationResult(
+    bool Finalized,
+    RunState ResultingState,
+    PolicyRevision ResultingRevision,
+    string? BlockingReason = null);
+
+/// <summary>
+/// Keyset-paginated filter for querying durable tasks belonging to a Run.
+/// </summary>
+public sealed record TaskQueryFilter(
+    RunId RunId,
+    TaskState? State = null,
+    GlobalTaskId? AfterTaskId = null,
+    int Limit = 100);
+
+/// <summary>
+/// Keyset-paginated filter for querying persisted results belonging to a Run.
+/// </summary>
+public sealed record ResultQueryFilter(
+    RunId RunId,
+    GlobalTaskId? TaskId = null,
+    string? BusinessKey = null,
+    long? AfterSequence = null,
+    int Limit = 100);
+
+/// <summary>
+/// Outcome of an audited task replay request preserving immutable prior attempt history (TECHNICAL-SPEC.md §5.1, §13.1).
+/// </summary>
+public sealed record ReplayTaskResult(
+    GlobalTaskId TaskId,
+    bool Replayed,
+    TaskState ResultingState,
+    int NewMaxAttempts,
+    string? RejectionReason = null);
+
+/// <summary>
 /// Authoritative L2 Frontier persistence contract (TECHNICAL-SPEC.md §4.2, §5.2, §8.1).
 /// </summary>
 public interface IFrontierStore
 {
+    /// <summary>Creates a new Run idempotently pinned to a Spider package version and optional initial tasks.</summary>
+    ValueTask<RunRecord> CreateRunAsync(
+        CreateRunRequest request,
+        RunId? explicitRunId = null,
+        bool startImmediately = true,
+        CancellationToken ct = default);
+
+    /// <summary>Retrieves the authoritative control record for <paramref name="runId"/>, or <see langword="null"/> if not found.</summary>
+    ValueTask<RunRecord?> GetRunAsync(RunId runId, CancellationToken ct = default);
+
+    /// <summary>Initiates a durable pause transition with optimistic <paramref name="expectedRevision"/> fencing.</summary>
+    ValueTask<RunRecord> PauseRunAsync(
+        RunId runId,
+        PauseMode mode,
+        PolicyRevision expectedRevision,
+        CancellationToken ct = default);
+
+    /// <summary>Resumes a paused or newly created Run under an incremented policy revision.</summary>
+    ValueTask<RunRecord> ResumeRunAsync(
+        RunId runId,
+        PolicyRevision expectedRevision,
+        CancellationToken ct = default);
+
+    /// <summary>Initiates hard cancellation fencing on a Run, cancelling non-terminal work without deleting committed results.</summary>
+    ValueTask<RunRecord> CancelRunAsync(
+        RunId runId,
+        PolicyRevision expectedRevision,
+        CancellationToken ct = default);
+
+    /// <summary>Registers an active ingress producer whose seal is required before a finite Run may finalize.</summary>
+    ValueTask<ProducerRecord> RegisterProducerAsync(
+        RunId runId,
+        string producerId,
+        long generation = 1,
+        CancellationToken ct = default);
+
+    /// <summary>Seals a registered ingress producer indicating no further external tasks will arrive from it.</summary>
+    ValueTask<ProducerRecord> SealProducerAsync(
+        RunId runId,
+        string producerId,
+        long generation = 1,
+        CancellationToken ct = default);
+
+    /// <summary>Attempts to finalize a finite Run once all registered producers are sealed and no non-terminal work remains.</summary>
+    ValueTask<RunFinalizationResult> TryFinalizeRunAsync(RunId runId, CancellationToken ct = default);
+
     /// <summary>Submits a batch of tasks with exact deduplication and per-item acknowledgment.</summary>
     ValueTask<IReadOnlyList<TaskSubmissionResult>> SubmitAsync(
         RunId runId,
@@ -139,14 +410,45 @@ public interface IFrontierStore
         IReadOnlyList<LeaseRenewalItem> items,
         CancellationToken ct = default);
 
-    /// <summary>Transitions tasks whose authoritative leases have expired back to eligible Ready state.</summary>
+    /// <summary>Transitions tasks whose authoritative leases have expired back to eligible Ready (or Dead when attempts exhausted).</summary>
     ValueTask<int> RecoverExpiredLeasesAsync(
+        PartitionId partitionId,
+        int maxCount,
+        CancellationToken ct = default);
+
+    /// <summary>Promotes due <see cref="TaskState.RetryWait"/> tasks back to <see cref="TaskState.Ready"/>.</summary>
+    ValueTask<int> PromoteDueRetryTasksAsync(
         PartitionId partitionId,
         int maxCount,
         CancellationToken ct = default);
 
     /// <summary>Queries the authoritative progress counters and producer seal status for a Run.</summary>
     ValueTask<FrontierProgressSnapshot> GetProgressAsync(RunId runId, CancellationToken ct = default);
+
+    /// <summary>Retrieves a single task record by identifier, or <see langword="null"/> if absent.</summary>
+    ValueTask<TaskRecord?> GetTaskAsync(GlobalTaskId taskId, CancellationToken ct = default);
+
+    /// <summary>Queries tasks matching <paramref name="filter"/> in keyset order.</summary>
+    ValueTask<IReadOnlyList<TaskRecord>> QueryTasksAsync(TaskQueryFilter filter, CancellationToken ct = default);
+
+    /// <summary>Queries persisted business results matching <paramref name="filter"/> in keyset order.</summary>
+    ValueTask<IReadOnlyList<StoredResultRecord>> QueryResultsAsync(ResultQueryFilter filter, CancellationToken ct = default);
+
+    /// <summary>Queries immutable historical attempts for <paramref name="taskId"/> ordered by <see cref="AttemptEpoch"/>.</summary>
+    ValueTask<IReadOnlyList<AttemptRecord>> QueryAttemptsAsync(GlobalTaskId taskId, CancellationToken ct = default);
+
+    /// <summary>Queries persisted checkpoints for <paramref name="taskId"/>.</summary>
+    ValueTask<IReadOnlyList<StoredCheckpointRecord>> QueryCheckpointsAsync(GlobalTaskId taskId, CancellationToken ct = default);
+
+    /// <summary>Queries transactional outbox messages emitted for <paramref name="runId"/>.</summary>
+    ValueTask<IReadOnlyList<OutboxMessage>> QueryOutboxAsync(RunId runId, int limit = 100, CancellationToken ct = default);
+
+    /// <summary>Transitions a terminal failed or dead task back to Ready for audited replay while preserving immutable attempt history.</summary>
+    ValueTask<ReplayTaskResult> ReplayTaskAsync(
+        GlobalTaskId taskId,
+        int additionalAttempts = 1,
+        string? auditReason = null,
+        CancellationToken ct = default);
 }
 
 /// <summary>

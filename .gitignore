@@ -29,6 +29,7 @@ benchmarks/results/**/raw/*.seg
 *.db-shm
 *.db-wal
 *.sqlite
+!adapters/Crawler.Persistence.Sqlite/
 *.sqlite-shm
 *.sqlite-wal
 logs/

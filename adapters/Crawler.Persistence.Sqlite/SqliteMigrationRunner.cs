@@ -1,0 +1,400 @@
+using Microsoft.Data.Sqlite;
+
+namespace Crawler.Persistence.Sqlite;
+
+/// <summary>
+/// Idempotent schema migration runner for SQLite WAL persistence creating all §13.2 authoritative tables and indexes.
+/// Enforces <c>PRAGMA journal_mode = WAL</c>, <c>synchronous = FULL</c>, <c>foreign_keys = ON</c>, and <c>busy_timeout</c>.
+/// </summary>
+public sealed class SqliteMigrationRunner
+{
+    /// <summary>Gets the identifier of the initial V001 schema migration.</summary>
+    public const string InitialSchemaVersion = "V001_InitialSchema";
+
+    private readonly SqlitePersistenceOptions _options;
+    private readonly SqliteConnectionContext? _sharedContext;
+
+    /// <summary>
+    /// Initializes a standalone <see cref="SqliteMigrationRunner"/> for <paramref name="options"/>.
+    /// </summary>
+    public SqliteMigrationRunner(SqlitePersistenceOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        _options = options;
+    }
+
+    internal SqliteMigrationRunner(SqliteConnectionContext sharedContext)
+    {
+        ArgumentNullException.ThrowIfNull(sharedContext);
+        _sharedContext = sharedContext;
+        _options = sharedContext.Options;
+    }
+
+    /// <summary>
+    /// Configures SQLite WAL durability PRAGMAs and applies all pending versioned migrations idempotently.
+    /// </summary>
+    /// <returns>The list of migration versions applied during this invocation (empty when already up-to-date).</returns>
+    public async ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default)
+    {
+        if (_sharedContext is not null)
+        {
+            return await RunWithContextAsync(_sharedContext, ct).ConfigureAwait(false);
+        }
+
+        using var localContext = new SqliteConnectionContext(_options);
+        return await RunWithContextAsync(localContext, ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<IReadOnlyList<string>> RunWithContextAsync(
+        SqliteConnectionContext context,
+        CancellationToken ct)
+    {
+        var applied = new List<string>();
+
+        // WAL mode must be set outside an active transaction.
+        await context.ExecuteExclusiveAsync(
+            async (conn, token) =>
+            {
+                await using var walCmd = conn.CreateCommand();
+                walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+                _ = await walCmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+            },
+            ct).ConfigureAwait(false);
+
+        await context.ExecuteWriteAsync(
+            async (conn, tx, token) =>
+            {
+                await ExecuteSqlAsync(
+                    conn,
+                    tx,
+                    """
+                    CREATE TABLE IF NOT EXISTS schema_migrations (
+                        version TEXT PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        applied_at_utc INTEGER NOT NULL
+                    );
+                    """,
+                    token).ConfigureAwait(false);
+
+                var alreadyApplied = await IsMigrationAppliedAsync(conn, tx, InitialSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!alreadyApplied)
+                {
+                    await ExecuteSqlAsync(conn, tx, V001InitialSchemaSql, token).ConfigureAwait(false);
+
+                    await using var insertMigration = conn.CreateCommand();
+                    insertMigration.Transaction = tx;
+                    insertMigration.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertMigration.Parameters.AddWithValue("@v", InitialSchemaVersion);
+                    insertMigration.Parameters.AddWithValue("@d", "Initial V7 §13.2 Frontier/Runtime/Cluster/Assets/Events schema");
+                    insertMigration.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertMigration.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(InitialSchemaVersion);
+                }
+            },
+            ct).ConfigureAwait(false);
+
+        return applied;
+    }
+
+    private static async ValueTask<bool> IsMigrationAppliedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string version,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT 1 FROM schema_migrations WHERE version = @v LIMIT 1;";
+        cmd.Parameters.AddWithValue("@v", version);
+        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return result is not null;
+    }
+
+    private static async ValueTask ExecuteSqlAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string sql,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private const string V001InitialSchemaSql =
+        """
+        CREATE TABLE IF NOT EXISTS runtime_id_allocator (
+            namespace TEXT PRIMARY KEY,
+            next_id INTEGER NOT NULL CHECK (next_id >= 1),
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_run (
+            run_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            solution_id TEXT NOT NULL,
+            spider_id TEXT NOT NULL,
+            package_id TEXT NOT NULL,
+            package_version TEXT NOT NULL,
+            package_content_hash TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            state INTEGER NOT NULL,
+            pause_mode INTEGER NULL,
+            revision INTEGER NOT NULL DEFAULT 0,
+            is_continuous INTEGER NOT NULL DEFAULT 0,
+            discovered_count INTEGER NOT NULL DEFAULT 0,
+            admitted_count INTEGER NOT NULL DEFAULT 0,
+            duplicate_count INTEGER NOT NULL DEFAULT 0,
+            unexpanded_count INTEGER NOT NULL DEFAULT 0,
+            transfer_pending_count INTEGER NOT NULL DEFAULT 0,
+            created_at_utc INTEGER NOT NULL,
+            started_at_utc INTEGER NULL,
+            completed_at_utc INTEGER NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_run_state_updated
+            ON runtime_run (state, updated_at_utc);
+
+        CREATE TABLE IF NOT EXISTS runtime_task (
+            task_id INTEGER PRIMARY KEY CHECK (task_id > 0),
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            partition_id INTEGER NOT NULL,
+            source_id TEXT NOT NULL,
+            task_kind INTEGER NOT NULL,
+            state INTEGER NOT NULL,
+            priority_bucket INTEGER NOT NULL,
+            available_at_utc INTEGER NOT NULL,
+            deadline_utc INTEGER NULL,
+            lease_owner TEXT NULL,
+            lease_epoch INTEGER NOT NULL DEFAULT 0,
+            lease_until_utc INTEGER NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            parent_task_id INTEGER NULL,
+            child_ordinal INTEGER NULL,
+            business_key TEXT NULL,
+            spec_json BLOB NOT NULL,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_runtime_task_parent_child
+            ON runtime_task (parent_task_id, child_ordinal)
+            WHERE parent_task_id IS NOT NULL AND child_ordinal IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_ready
+            ON runtime_task (partition_id, priority_bucket DESC, available_at_utc, task_id)
+            WHERE state = 1;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_lease_expiry
+            ON runtime_task (partition_id, lease_until_utc, task_id)
+            WHERE state IN (2, 3);
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_retry_due
+            ON runtime_task (partition_id, available_at_utc, task_id)
+            WHERE state = 5;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_state
+            ON runtime_task (run_id, state, task_id);
+
+        CREATE TABLE IF NOT EXISTS runtime_attempt (
+            task_id INTEGER NOT NULL REFERENCES runtime_task(task_id),
+            lease_epoch INTEGER NOT NULL,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            worker_id TEXT NOT NULL,
+            resulting_state INTEGER NOT NULL,
+            error_category INTEGER NOT NULL DEFAULT 0,
+            error_summary TEXT NULL,
+            commit_idempotency_key TEXT NULL,
+            started_at_utc INTEGER NOT NULL,
+            completed_at_utc INTEGER NULL,
+            PRIMARY KEY (task_id, lease_epoch)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_checkpoint (
+            task_id INTEGER NOT NULL REFERENCES runtime_task(task_id),
+            checkpoint_kind TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            payload_utf8 BLOB NOT NULL,
+            cursor_value TEXT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (task_id, checkpoint_kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_result (
+            result_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            task_id INTEGER NOT NULL REFERENCES runtime_task(task_id),
+            result_key TEXT NOT NULL,
+            schema_name TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            payload_utf8 BLOB NOT NULL,
+            business_key TEXT NULL,
+            content_hash TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            UNIQUE (task_id, result_key, schema_version)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_result_run_seq
+            ON runtime_result (run_id, result_seq);
+
+        CREATE TABLE IF NOT EXISTS frontier_key_index (
+            tenant_id TEXT NOT NULL,
+            dedup_scope TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            task_kind INTEGER NOT NULL,
+            normalizer_version INTEGER NOT NULL,
+            fingerprint_hi INTEGER NOT NULL,
+            fingerprint_lo INTEGER NOT NULL,
+            collision_ordinal INTEGER NOT NULL,
+            canonical_key_bytes BLOB NOT NULL,
+            task_id INTEGER NOT NULL REFERENCES runtime_task(task_id),
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            created_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (
+                tenant_id,
+                dedup_scope,
+                source_id,
+                auth_scope,
+                task_kind,
+                normalizer_version,
+                fingerprint_hi,
+                fingerprint_lo,
+                collision_ordinal
+            )
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier_producer (
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            producer_id TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            is_sealed INTEGER NOT NULL DEFAULT 0,
+            sealed_at_utc INTEGER NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (run_id, producer_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS events_outbox (
+            event_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            task_id INTEGER NULL,
+            topic TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            payload_utf8 BLOB NOT NULL,
+            partition_key TEXT NULL,
+            status INTEGER NOT NULL DEFAULT 0,
+            delivery_attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at_utc INTEGER NOT NULL,
+            last_error TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            delivered_at_utc INTEGER NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_outbox_pending
+            ON events_outbox (status, next_attempt_at_utc);
+
+        CREATE TABLE IF NOT EXISTS events_inbox (
+            event_id TEXT NOT NULL,
+            consumer_id TEXT NOT NULL,
+            processed_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (event_id, consumer_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS assets_object (
+            object_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            store_id TEXT NOT NULL,
+            object_key TEXT NOT NULL,
+            sha256_hex TEXT NOT NULL,
+            byte_length INTEGER NOT NULL,
+            content_type TEXT NOT NULL,
+            version_tag TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            UNIQUE (tenant_id, store_id, object_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS assets_reference (
+            ref_id TEXT PRIMARY KEY,
+            object_id TEXT NOT NULL REFERENCES assets_object(object_id),
+            tenant_id TEXT NOT NULL,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            task_id INTEGER NULL,
+            business_key TEXT NULL,
+            created_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster_worker (
+            worker_id TEXT PRIMARY KEY,
+            incarnation INTEGER NOT NULL,
+            zone TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL,
+            plugin_versions_json TEXT NOT NULL,
+            capacity_json TEXT NOT NULL,
+            state INTEGER NOT NULL,
+            last_seen_utc INTEGER NOT NULL,
+            telemetry_seq INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster_partition (
+            partition_id INTEGER PRIMARY KEY,
+            route_version INTEGER NOT NULL,
+            shard_id TEXT NOT NULL,
+            owner_id TEXT NULL,
+            owner_epoch INTEGER NOT NULL DEFAULT 0,
+            lease_until_utc INTEGER NULL,
+            phase INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster_quota_grant (
+            grant_id TEXT PRIMARY KEY,
+            resource_kind INTEGER NOT NULL,
+            scope_vector_ref TEXT NOT NULL,
+            window_id TEXT NOT NULL,
+            worker_id TEXT NOT NULL,
+            worker_incarnation INTEGER NOT NULL,
+            policy_revision INTEGER NOT NULL,
+            quota_epoch INTEGER NOT NULL,
+            granted INTEGER NOT NULL,
+            consumed_or_returned INTEGER NOT NULL DEFAULT 0,
+            expires_at_utc INTEGER NOT NULL,
+            safe_reclaim_state INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_plan (
+            plan_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            spider_id TEXT NOT NULL,
+            cron_expression TEXT NULL,
+            interval_ticks INTEGER NULL,
+            time_zone_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL,
+            misfire_policy INTEGER NOT NULL,
+            overlap_policy INTEGER NOT NULL,
+            max_catchup_count INTEGER NOT NULL,
+            revision INTEGER NOT NULL,
+            next_fire_at_utc INTEGER NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_invocation (
+            invocation_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            root_task_id INTEGER NOT NULL REFERENCES runtime_task(task_id),
+            spider_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            state INTEGER NOT NULL,
+            result_payload_utf8 BLOB NOT NULL,
+            error_summary TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            completed_at_utc INTEGER NULL
+        );
+        """;
+}

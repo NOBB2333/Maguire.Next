@@ -1,0 +1,536 @@
+using Npgsql;
+
+namespace Crawler.Persistence.PostgreSql;
+
+/// <summary>
+/// Advisory-lock guarded idempotent PostgreSQL migration runner creating all §13.2 schemas
+/// (<c>runtime</c>, <c>frontier</c>, <c>cluster</c>, <c>assets</c>, <c>events</c>), tables, and indexes.
+/// Safe to execute concurrently across multiple starting cluster nodes.
+/// </summary>
+public sealed class PostgresMigrationRunner
+{
+    /// <summary>Gets the version identifier of the initial V001 migration.</summary>
+    public const string InitialSchemaVersion = "V001_InitialSchema";
+
+    private readonly PostgresPersistenceOptions _options;
+    private readonly NpgsqlDataSource? _sharedDataSource;
+
+    /// <summary>
+    /// Initializes a standalone <see cref="PostgresMigrationRunner"/>.
+    /// </summary>
+    public PostgresMigrationRunner(PostgresPersistenceOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+        _options = options;
+    }
+
+    internal PostgresMigrationRunner(PostgresPersistenceOptions options, NpgsqlDataSource sharedDataSource)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(sharedDataSource);
+        _options = options;
+        _sharedDataSource = sharedDataSource;
+    }
+
+    /// <summary>
+    /// Acquires the PostgreSQL migration <c>pg_advisory_lock</c>, creates all §13.2 schemas and tables idempotently,
+    /// records applied versions in <c>runtime.schema_migrations</c>, and releases the advisory lock.
+    /// </summary>
+    /// <returns>The list of newly applied migration version identifiers (empty when already up-to-date).</returns>
+    public async ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default)
+    {
+        if (_sharedDataSource is not null)
+        {
+            await using var conn = await _sharedDataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+            return await ExecuteMigrationsOnConnectionAsync(conn, ct).ConfigureAwait(false);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(_options.ConnectionString);
+        await using var ownedConn = await dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+        return await ExecuteMigrationsOnConnectionAsync(ownedConn, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IReadOnlyList<string>> ExecuteMigrationsOnConnectionAsync(
+        NpgsqlConnection conn,
+        CancellationToken ct)
+    {
+        var applied = new List<string>();
+
+        await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_lock(@key);", conn))
+        {
+            lockCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+            lockCmd.Parameters.AddWithValue("@key", _options.MigrationAdvisoryLockKey);
+            await lockCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await ExecuteSqlAsync(
+                    conn,
+                    tx,
+                    """
+                    CREATE SCHEMA IF NOT EXISTS runtime;
+                    CREATE SCHEMA IF NOT EXISTS frontier;
+                    CREATE SCHEMA IF NOT EXISTS cluster;
+                    CREATE SCHEMA IF NOT EXISTS assets;
+                    CREATE SCHEMA IF NOT EXISTS events;
+
+                    CREATE TABLE IF NOT EXISTS runtime.schema_migrations (
+                        version TEXT PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+                    );
+                    """,
+                    ct).ConfigureAwait(false);
+
+                var exists = await IsMigrationAppliedAsync(conn, tx, InitialSchemaVersion, ct).ConfigureAwait(false);
+                if (!exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V001InitialSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordCmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordCmd.Parameters.AddWithValue("@v", InitialSchemaVersion);
+                    recordCmd.Parameters.AddWithValue("@d", "Initial V7 §13.2 runtime/frontier/cluster/assets/events schema");
+                    await recordCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(InitialSchemaVersion);
+                }
+
+                await tx.CommitAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                try
+                {
+                    await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Never mask original migration exception on broken connection (WP02-F18).
+                }
+
+                throw;
+            }
+        }
+        finally
+        {
+            try
+            {
+                await using var unlockCmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@key);", conn);
+                unlockCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                unlockCmd.Parameters.AddWithValue("@key", _options.MigrationAdvisoryLockKey);
+                await unlockCmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort advisory unlock; PG automatically releases session locks when connection closes (WP02-F18).
+            }
+        }
+
+        return applied;
+    }
+
+    private async ValueTask<bool> IsMigrationAppliedAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string version,
+        CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT 1 FROM runtime.schema_migrations WHERE version = @v LIMIT 1;",
+            conn,
+            tx);
+        cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("@v", version);
+        var scalar = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return scalar is not null;
+    }
+
+    private async ValueTask ExecuteSqlAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        string sql,
+        CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
+        cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private const string V001InitialSchemaSql =
+        """
+        CREATE TABLE IF NOT EXISTS runtime.id_allocator (
+            namespace TEXT PRIMARY KEY,
+            next_id BIGINT NOT NULL CHECK (next_id >= 1),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.run (
+            run_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            solution_id TEXT NOT NULL,
+            spider_id TEXT NOT NULL,
+            package_id TEXT NOT NULL,
+            package_version TEXT NOT NULL,
+            package_content_hash TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL UNIQUE,
+            state SMALLINT NOT NULL,
+            pause_mode SMALLINT NULL,
+            revision BIGINT NOT NULL DEFAULT 0,
+            is_continuous BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            started_at TIMESTAMPTZ NULL,
+            completed_at TIMESTAMPTZ NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_run_state_updated
+            ON runtime.run (state, updated_at);
+
+        CREATE TABLE IF NOT EXISTS runtime.run_partition_counters (
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            partition_id INTEGER NOT NULL,
+            discovered_count BIGINT NOT NULL DEFAULT 0,
+            admitted_count BIGINT NOT NULL DEFAULT 0,
+            duplicate_count BIGINT NOT NULL DEFAULT 0,
+            unexpanded_count BIGINT NOT NULL DEFAULT 0,
+            transfer_pending_count BIGINT NOT NULL DEFAULT 0,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (run_id, partition_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.task (
+            task_id BIGINT PRIMARY KEY CHECK (task_id > 0),
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            partition_id INTEGER NOT NULL,
+            source_id TEXT NOT NULL,
+            task_kind SMALLINT NOT NULL,
+            state SMALLINT NOT NULL,
+            priority_bucket SMALLINT NOT NULL,
+            available_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            deadline_at TIMESTAMPTZ NULL,
+            lease_owner TEXT NULL,
+            lease_epoch BIGINT NOT NULL DEFAULT 0,
+            lease_until TIMESTAMPTZ NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            max_attempts INTEGER NOT NULL DEFAULT 3,
+            parent_task_id BIGINT NULL,
+            child_ordinal BIGINT NULL,
+            business_key TEXT NULL,
+            spec_json BYTEA NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_runtime_task_parent_child
+            ON runtime.task (parent_task_id, child_ordinal)
+            WHERE parent_task_id IS NOT NULL AND child_ordinal IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_ready
+            ON runtime.task (partition_id, priority_bucket DESC, available_at, task_id)
+            WHERE state = 1;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_lease_expiry
+            ON runtime.task (partition_id, lease_until, task_id)
+            WHERE state IN (2, 3);
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_retry_due
+            ON runtime.task (partition_id, available_at, task_id)
+            WHERE state = 5;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_state
+            ON runtime.task (run_id, state, task_id);
+
+        CREATE TABLE IF NOT EXISTS runtime.attempt (
+            task_id BIGINT NOT NULL REFERENCES runtime.task(task_id),
+            lease_epoch BIGINT NOT NULL,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            worker_id TEXT NOT NULL,
+            resulting_state SMALLINT NOT NULL,
+            error_category SMALLINT NOT NULL DEFAULT 0,
+            error_summary TEXT NULL,
+            commit_idempotency_key TEXT NULL,
+            started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            completed_at TIMESTAMPTZ NULL,
+            PRIMARY KEY (task_id, lease_epoch)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.plan (
+            plan_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            spider_id TEXT NOT NULL,
+            cron_expression TEXT NULL,
+            interval_ms BIGINT NULL,
+            time_zone_id TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL,
+            misfire_policy SMALLINT NOT NULL,
+            overlap_policy SMALLINT NOT NULL,
+            max_catchup_count INTEGER NOT NULL,
+            revision BIGINT NOT NULL,
+            next_fire_at TIMESTAMPTZ NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.checkpoint (
+            task_id BIGINT NOT NULL REFERENCES runtime.task(task_id),
+            checkpoint_kind TEXT NOT NULL,
+            version BIGINT NOT NULL,
+            payload_utf8 BYTEA NOT NULL,
+            cursor_value TEXT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (task_id, checkpoint_kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.result (
+            result_seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            task_id BIGINT NOT NULL REFERENCES runtime.task(task_id),
+            result_key TEXT NOT NULL,
+            schema_name TEXT NOT NULL,
+            schema_version INTEGER NOT NULL,
+            payload_utf8 BYTEA NOT NULL,
+            business_key TEXT NULL,
+            content_hash TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            UNIQUE (task_id, result_key, schema_version)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_result_run_seq
+            ON runtime.result (run_id, result_seq);
+
+        CREATE TABLE IF NOT EXISTS runtime.invocation (
+            invocation_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            root_task_id BIGINT NOT NULL REFERENCES runtime.task(task_id),
+            spider_id TEXT NOT NULL,
+            operation_id TEXT NOT NULL,
+            state SMALLINT NOT NULL,
+            result_payload_utf8 BYTEA NOT NULL,
+            error_summary TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            completed_at TIMESTAMPTZ NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier.key_index (
+            tenant_id TEXT NOT NULL,
+            dedup_scope TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            task_kind SMALLINT NOT NULL,
+            normalizer_version INTEGER NOT NULL,
+            fingerprint_hi BIGINT NOT NULL,
+            fingerprint_lo BIGINT NOT NULL,
+            collision_ordinal INTEGER NOT NULL,
+            canonical_key_bytes BYTEA NOT NULL,
+            task_id BIGINT NOT NULL REFERENCES runtime.task(task_id),
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (
+                tenant_id,
+                dedup_scope,
+                source_id,
+                auth_scope,
+                task_kind,
+                normalizer_version,
+                fingerprint_hi,
+                fingerprint_lo,
+                collision_ordinal
+            )
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier.segment_manifest (
+            segment_id TEXT PRIMARY KEY,
+            partition_id INTEGER NOT NULL,
+            format_version INTEGER NOT NULL,
+            generation BIGINT NOT NULL,
+            record_count BIGINT NOT NULL,
+            byte_length BIGINT NOT NULL,
+            digest_sha256 TEXT NOT NULL,
+            store_uri TEXT NOT NULL,
+            state SMALLINT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier.block (
+            block_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            partition_id INTEGER NOT NULL,
+            segment_id TEXT NULL REFERENCES frontier.segment_manifest(segment_id),
+            layout_kind SMALLINT NOT NULL,
+            generation BIGINT NOT NULL,
+            start_ordinal BIGINT NOT NULL,
+            end_ordinal BIGINT NOT NULL,
+            expanded_cursor BIGINT NOT NULL DEFAULT 0,
+            expected_count BIGINT NOT NULL,
+            digest_sha256 TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier.override (
+            block_id TEXT NOT NULL REFERENCES frontier.block(block_id),
+            local_ordinal BIGINT NOT NULL,
+            override_kind SMALLINT NOT NULL,
+            payload_utf8 BYTEA NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (block_id, local_ordinal)
+        );
+
+        CREATE TABLE IF NOT EXISTS frontier.producer (
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            producer_id TEXT NOT NULL,
+            generation BIGINT NOT NULL,
+            is_sealed BOOLEAN NOT NULL DEFAULT FALSE,
+            sealed_at TIMESTAMPTZ NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (run_id, producer_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.worker (
+            worker_id TEXT PRIMARY KEY,
+            incarnation BIGINT NOT NULL,
+            zone TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL,
+            plugin_versions_json TEXT NOT NULL,
+            capacity_json TEXT NOT NULL,
+            state SMALLINT NOT NULL,
+            last_seen TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            telemetry_seq BIGINT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.partition (
+            partition_id INTEGER PRIMARY KEY,
+            route_version BIGINT NOT NULL,
+            shard_id TEXT NOT NULL,
+            owner_id TEXT NULL,
+            owner_epoch BIGINT NOT NULL DEFAULT 0,
+            lease_until TIMESTAMPTZ NULL,
+            status TEXT NOT NULL DEFAULT 'inactive'
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.quota_grant (
+            grant_id TEXT PRIMARY KEY,
+            resource_kind SMALLINT NOT NULL,
+            scope_vector_ref TEXT NOT NULL,
+            window_id TEXT NOT NULL,
+            worker_id TEXT NOT NULL,
+            worker_incarnation BIGINT NOT NULL,
+            policy_revision BIGINT NOT NULL,
+            quota_epoch BIGINT NOT NULL,
+            granted BIGINT NOT NULL,
+            consumed_or_returned BIGINT NOT NULL DEFAULT 0,
+            expires_at TIMESTAMPTZ NOT NULL,
+            safe_reclaim_state SMALLINT NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.rebalance (
+            operation_id TEXT PRIMARY KEY,
+            partition_id INTEGER NOT NULL,
+            old_owner TEXT NULL,
+            new_owner TEXT NULL,
+            old_epoch BIGINT NOT NULL,
+            new_epoch BIGINT NOT NULL,
+            phase SMALLINT NOT NULL,
+            checkpoint_json TEXT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.placement (
+            pool_id TEXT PRIMARY KEY,
+            node_labels_json TEXT NOT NULL,
+            policy_revision BIGINT NOT NULL,
+            capacity_reservation_json TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS assets.object (
+            object_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            store_id TEXT NOT NULL,
+            object_key TEXT NOT NULL,
+            sha256_hex TEXT NOT NULL,
+            byte_length BIGINT NOT NULL,
+            content_type TEXT NOT NULL,
+            version_tag TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            UNIQUE (tenant_id, store_id, object_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS assets.reference (
+            ref_id TEXT PRIMARY KEY,
+            object_id TEXT NOT NULL REFERENCES assets.object(object_id),
+            tenant_id TEXT NOT NULL,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            task_id BIGINT NULL,
+            business_key TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS assets.upload_checkpoint (
+            upload_id TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            store_id TEXT NOT NULL,
+            validator_etag TEXT NULL,
+            total_length BIGINT NULL,
+            committed_bytes BIGINT NOT NULL DEFAULT 0,
+            parts_json TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS events.outbox (
+            event_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            task_id BIGINT NULL,
+            topic TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            payload_utf8 BYTEA NOT NULL,
+            partition_key TEXT NULL,
+            status SMALLINT NOT NULL DEFAULT 0,
+            delivery_attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            last_error TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            delivered_at TIMESTAMPTZ NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_outbox_pending
+            ON events.outbox (status, next_attempt_at);
+
+        CREATE TABLE IF NOT EXISTS events.delivery (
+            delivery_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES events.outbox(event_id),
+            subscription_id TEXT NOT NULL,
+            status SMALLINT NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS events.inbox (
+            event_id TEXT NOT NULL,
+            consumer_id TEXT NOT NULL,
+            processed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (event_id, consumer_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS events.subscription (
+            subscription_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            target_kind SMALLINT NOT NULL,
+            endpoint_ref TEXT NOT NULL,
+            filter_json TEXT NOT NULL,
+            enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+        """;
+}
