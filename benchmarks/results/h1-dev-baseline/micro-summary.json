@@ -1,0 +1,938 @@
+﻿{
+  "environment": {
+    "environment": "H1-dev-loopback-win-x64",
+    "machine": "Ben-host",
+    "cpu": "Intel(R) Core(TM) i7-14700",
+    "cores": 28,
+    "totalRamMiB": 65222,
+    "os": "Microsoft Windows 10.0.26300",
+    "osArchitecture": "X64",
+    "dotnetSdk": "11.0.101",
+    "dotnetRuntime": ".NET 11.0.1",
+    "buildConfiguration": "Release",
+    "gcMode": "Workstation (Interactive)",
+    "commitSha": "c132d0ad40f696fb6550c9c966e7829a8441b11f",
+    "commitShortSha": "c132d0a",
+    "timestampUtc": "2026-12-18T20:06:42.0675888+00:00",
+    "disclaimer": "Local single-machine H1 development microbenchmark baseline; NOT a WAN or H2/H3/H4/H5 production capacity claim."
+  },
+  "invariants": {
+    "taskDescriptorBytes": 48,
+    "taskDescriptorWithinP05Cap": true,
+    "denseOrdinalBitmap100MBytes": 12500000,
+    "denseOrdinalBitmap100MWithinP06Cap": true,
+    "binaryFuse16KeyCount": 100000,
+    "binaryFuse16FingerprintBytes": 237568,
+    "binaryFuse16BitsPerKey": 19.005,
+    "binaryFuse16FalseNegatives": 0,
+    "binaryFuse16DisjointProbes": 100000,
+    "binaryFuse16FalsePositives": 1,
+    "binaryFuse16EmpiricalFpRate": 1E-05,
+    "jsonPayloadBytes": 10202,
+    "htmlPayloadBytes": 7709,
+    "xmlPayloadBytes": 8056,
+    "csvPayloadBytes": 7546
+  },
+  "benchmarks": [
+    {
+      "name": "BoundedL1Queue_1P1C_TryPairs",
+      "category": "L1Queue",
+      "specRef": "P01,P05",
+      "trialCount": 5,
+      "operationsPerTrial": 204800,
+      "medianOpsPerSec": 10095931.06,
+      "minOpsPerSec": 9874685.99,
+      "maxOpsPerSec": 10126732.5,
+      "medianNsPerOp": 99.05,
+      "p50Ns": 98.535,
+      "p95Ns": 103.516,
+      "p99Ns": 133.105,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        9969478.21,
+        9874685.99,
+        10126732.5,
+        10095931.06,
+        10115328.58
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BclChannel_1P1C_TryPairs",
+      "category": "L1Queue",
+      "specRef": "P01",
+      "trialCount": 5,
+      "operationsPerTrial": 204800,
+      "medianOpsPerSec": 15349332.21,
+      "minOpsPerSec": 15251826.42,
+      "maxOpsPerSec": 15711786.91,
+      "medianNsPerOp": 65.149,
+      "p50Ns": 63.672,
+      "p95Ns": 103.711,
+      "p99Ns": 131.836,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        15251826.42,
+        15269679.84,
+        15349332.21,
+        15711786.91,
+        15532213.42
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BoundedL1Queue_1P1C_ConcurrentAsync",
+      "category": "L1Queue",
+      "specRef": "P01",
+      "trialCount": 5,
+      "operationsPerTrial": 65536,
+      "medianOpsPerSec": 2340262.18,
+      "minOpsPerSec": 2330492.05,
+      "maxOpsPerSec": 2471415.21,
+      "medianNsPerOp": 427.303,
+      "p50Ns": 426.172,
+      "p95Ns": 453.589,
+      "p99Ns": 460.669,
+      "medianAllocBytesPerOp": 0.232,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        2330492.05,
+        2338566.94,
+        2471415.21,
+        2423973.43,
+        2340262.18
+      ],
+      "trialAllocBytesPerOp": [
+        0.247,
+        0.232,
+        0.195,
+        0.228,
+        0.299
+      ]
+    },
+    {
+      "name": "BclChannel_1P1C_ConcurrentAsync",
+      "category": "L1Queue",
+      "specRef": "P01",
+      "trialCount": 5,
+      "operationsPerTrial": 65536,
+      "medianOpsPerSec": 5403916.72,
+      "minOpsPerSec": 5026961.93,
+      "maxOpsPerSec": 5512925.12,
+      "medianNsPerOp": 185.051,
+      "p50Ns": 183.105,
+      "p95Ns": 204.688,
+      "p99Ns": 211.328,
+      "medianAllocBytesPerOp": 0.181,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        5435965.49,
+        5302436.97,
+        5026961.93,
+        5403916.72,
+        5512925.12
+      ],
+      "trialAllocBytesPerOp": [
+        0.181,
+        0.179,
+        0.179,
+        0.182,
+        0.181
+      ]
+    },
+    {
+      "name": "BoundedL1Queue_MPMC_4P4C",
+      "category": "L1Queue",
+      "specRef": "P01",
+      "trialCount": 5,
+      "operationsPerTrial": 65536,
+      "medianOpsPerSec": 1906346.54,
+      "minOpsPerSec": 1888983.05,
+      "maxOpsPerSec": 1926849.35,
+      "medianNsPerOp": 524.564,
+      "p50Ns": 527.1,
+      "p95Ns": 632.886,
+      "p99Ns": 712.256,
+      "medianAllocBytesPerOp": 12.238,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        1906346.54,
+        1926849.35,
+        1888983.05,
+        1904557.09,
+        1911467.46
+      ],
+      "trialAllocBytesPerOp": [
+        16.453,
+        8.482,
+        13.038,
+        12.238,
+        8.448
+      ]
+    },
+    {
+      "name": "BclChannel_MPMC_4P4C",
+      "category": "L1Queue",
+      "specRef": "P01",
+      "trialCount": 5,
+      "operationsPerTrial": 65536,
+      "medianOpsPerSec": 2380668.69,
+      "minOpsPerSec": 2328877.14,
+      "maxOpsPerSec": 2441965.32,
+      "medianNsPerOp": 420.05,
+      "p50Ns": 398.853,
+      "p95Ns": 434.399,
+      "p99Ns": 495.532,
+      "medianAllocBytesPerOp": 2.831,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        2328877.14,
+        2348994.25,
+        2433478.15,
+        2441965.32,
+        2380668.69
+      ],
+      "trialAllocBytesPerOp": [
+        2.831,
+        3.031,
+        2.715,
+        3.012,
+        1.884
+      ]
+    },
+    {
+      "name": "DrrFairScheduler_100Sources_SelectAndReenqueue",
+      "category": "SchedulerAdmission",
+      "specRef": "P02",
+      "trialCount": 5,
+      "operationsPerTrial": 100000,
+      "medianOpsPerSec": 5151930.43,
+      "minOpsPerSec": 5007059.95,
+      "maxOpsPerSec": 5218716.4,
+      "medianNsPerOp": 194.102,
+      "p50Ns": 188.8,
+      "p95Ns": 211,
+      "p99Ns": 286.2,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        5007059.95,
+        5151930.43,
+        5146150.68,
+        5218716.4,
+        5212215.35
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "InMemoryQuotaAuthority_100Sources_AcquireRelease",
+      "category": "SchedulerAdmission",
+      "specRef": "P02",
+      "trialCount": 5,
+      "operationsPerTrial": 40000,
+      "medianOpsPerSec": 629801.25,
+      "minOpsPerSec": 589794.78,
+      "maxOpsPerSec": 695840.96,
+      "medianNsPerOp": 1587.803,
+      "p50Ns": 690.3,
+      "p95Ns": 2435.6,
+      "p99Ns": 2801.9,
+      "medianAllocBytesPerOp": 656.072,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        589794.78,
+        609234.16,
+        629801.25,
+        695840.96,
+        638494.18
+      ],
+      "trialAllocBytesPerOp": [
+        648.088,
+        648.072,
+        656.072,
+        656.072,
+        656.072
+      ]
+    },
+    {
+      "name": "ClusterResourceGovernor_DrrPlusAdmission_100Sources",
+      "category": "SchedulerAdmission",
+      "specRef": "P02",
+      "trialCount": 5,
+      "operationsPerTrial": 30000,
+      "medianOpsPerSec": 231781.94,
+      "minOpsPerSec": 188148.29,
+      "maxOpsPerSec": 384469.98,
+      "medianNsPerOp": 4314.4,
+      "p50Ns": 1500,
+      "p95Ns": 1800,
+      "p99Ns": 2100,
+      "medianAllocBytesPerOp": 4568.095,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        195224.93,
+        188148.29,
+        231781.94,
+        270949.35,
+        384469.98
+      ],
+      "trialAllocBytesPerOp": [
+        4756.924,
+        4707.089,
+        4568.072,
+        4568.095,
+        4568.072
+      ]
+    },
+    {
+      "name": "HiLoIdAllocator_NextTaskId",
+      "category": "IdentityAndDedup",
+      "specRef": "\u00A76.1.2",
+      "trialCount": 5,
+      "operationsPerTrial": 307200,
+      "medianOpsPerSec": 38633248.24,
+      "minOpsPerSec": 37189482.35,
+      "maxOpsPerSec": 38759005.29,
+      "medianNsPerOp": 25.884,
+      "p50Ns": 24.805,
+      "p95Ns": 29.492,
+      "p99Ns": 34.082,
+      "medianAllocBytesPerOp": 0.005,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        37189482.35,
+        38647343,
+        37938572.12,
+        38633248.24,
+        38759005.29
+      ],
+      "trialAllocBytesPerOp": [
+        0.005,
+        0.004,
+        0.005,
+        0.005,
+        0.005
+      ]
+    },
+    {
+      "name": "CanonicalTaskKeyBuilder_BuildKey",
+      "category": "IdentityAndDedup",
+      "specRef": "P07",
+      "trialCount": 5,
+      "operationsPerTrial": 20000,
+      "medianOpsPerSec": 457890.13,
+      "minOpsPerSec": 286577.7,
+      "maxOpsPerSec": 533034.83,
+      "medianNsPerOp": 2183.93,
+      "p50Ns": 2100,
+      "p95Ns": 2800,
+      "p99Ns": 3000,
+      "medianAllocBytesPerOp": 1056.011,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        286577.7,
+        490838.5,
+        533034.83,
+        457890.13,
+        446642.92
+      ],
+      "trialAllocBytesPerOp": [
+        1056.023,
+        1056.022,
+        1056.011,
+        1056.011,
+        1056.011
+      ]
+    },
+    {
+      "name": "BoundedExactKeyCache_SteadyStateHit",
+      "category": "IdentityAndDedup",
+      "specRef": "P07",
+      "trialCount": 5,
+      "operationsPerTrial": 102400,
+      "medianOpsPerSec": 20756476.26,
+      "minOpsPerSec": 20368381.27,
+      "maxOpsPerSec": 20825706.73,
+      "medianNsPerOp": 48.178,
+      "p50Ns": 47.559,
+      "p95Ns": 48.633,
+      "p99Ns": 53.223,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        20368381.27,
+        20825706.73,
+        20542449.05,
+        20812585.11,
+        20756476.26
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BoundedExactKeyCache_SteadyStateMiss",
+      "category": "IdentityAndDedup",
+      "specRef": "P07",
+      "trialCount": 5,
+      "operationsPerTrial": 102400,
+      "medianOpsPerSec": 53397298.85,
+      "minOpsPerSec": 52410686.87,
+      "maxOpsPerSec": 53849389.99,
+      "medianNsPerOp": 18.728,
+      "p50Ns": 18.457,
+      "p95Ns": 19.043,
+      "p99Ns": 23.438,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        52410686.87,
+        53397298.85,
+        53849389.99,
+        53308345.05,
+        53536885.03
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "DenseOrdinalBitmap_100M_Contains",
+      "category": "IdentityAndDedup",
+      "specRef": "P06",
+      "trialCount": 5,
+      "operationsPerTrial": 307200,
+      "medianOpsPerSec": 169798806.1,
+      "minOpsPerSec": 167274707.32,
+      "maxOpsPerSec": 176197304.27,
+      "medianNsPerOp": 5.889,
+      "p50Ns": 5.762,
+      "p95Ns": 5.859,
+      "p99Ns": 5.957,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        167274707.32,
+        169433566.82,
+        169798806.1,
+        176197304.27,
+        175092618.98
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BinaryFuseFilter16_MightContain_Hit",
+      "category": "IdentityAndDedup",
+      "specRef": "P08",
+      "trialCount": 5,
+      "operationsPerTrial": 307200,
+      "medianOpsPerSec": 47529164.22,
+      "minOpsPerSec": 37530236.76,
+      "maxOpsPerSec": 49325626.2,
+      "medianNsPerOp": 21.04,
+      "p50Ns": 19.629,
+      "p95Ns": 20.215,
+      "p99Ns": 22.559,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        49325626.2,
+        47392780.01,
+        37530236.76,
+        47529164.22,
+        49180327.87
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BinaryFuseFilter16_MightContain_Miss",
+      "category": "IdentityAndDedup",
+      "specRef": "P08",
+      "trialCount": 5,
+      "operationsPerTrial": 307200,
+      "medianOpsPerSec": 53610694.22,
+      "minOpsPerSec": 52390129.1,
+      "maxOpsPerSec": 54200924.52,
+      "medianNsPerOp": 18.653,
+      "p50Ns": 18.555,
+      "p95Ns": 19.141,
+      "p99Ns": 24.023,
+      "medianAllocBytesPerOp": 0,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        52390129.1,
+        53018535.78,
+        54153151.88,
+        54200924.52,
+        53610694.22
+      ],
+      "trialAllocBytesPerOp": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "BinaryFuseFilter16_Build_10K",
+      "category": "IdentityAndDedup",
+      "specRef": "P08",
+      "trialCount": 5,
+      "operationsPerTrial": 100000,
+      "medianOpsPerSec": 16912175.07,
+      "minOpsPerSec": 15119900.81,
+      "maxOpsPerSec": 17500568.77,
+      "medianNsPerOp": 59.129,
+      "p50Ns": 60.07,
+      "p95Ns": 78.66,
+      "p99Ns": 89.66,
+      "medianAllocBytesPerOp": 40.064,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        15119900.81,
+        17500568.77,
+        16829633.62,
+        16912175.07,
+        17001309.1
+      ],
+      "trialAllocBytesPerOp": [
+        40.064,
+        40.064,
+        40.064,
+        40.064,
+        40.064
+      ]
+    },
+    {
+      "name": "HierarchicalTimingWheel_Distributed_10000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 150000,
+      "medianOpsPerSec": 3629676.23,
+      "minOpsPerSec": 2361353.15,
+      "maxOpsPerSec": 4703521.37,
+      "medianNsPerOp": 275.507,
+      "p50Ns": 163.69,
+      "p95Ns": 1008.77,
+      "p99Ns": 1560.45,
+      "medianAllocBytesPerOp": 241.395,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        4703521.37,
+        3701510.22,
+        3629676.23,
+        2361353.15,
+        3405600.17
+      ],
+      "trialAllocBytesPerOp": [
+        241.395,
+        241.395,
+        241.395,
+        241.396,
+        241.395
+      ]
+    },
+    {
+      "name": "BclPriorityQueue_Distributed_10000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 150000,
+      "medianOpsPerSec": 2972068.5,
+      "minOpsPerSec": 2948513.06,
+      "maxOpsPerSec": 11898718.11,
+      "medianNsPerOp": 336.466,
+      "p50Ns": 77.01,
+      "p95Ns": 88.76,
+      "p99Ns": 114.39,
+      "medianAllocBytesPerOp": 56.007,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        2948513.06,
+        2972068.5,
+        2960652.92,
+        6950043.09,
+        11898718.11
+      ],
+      "trialAllocBytesPerOp": [
+        56.007,
+        56.007,
+        56.061,
+        56.007,
+        56.007
+      ]
+    },
+    {
+      "name": "HierarchicalTimingWheel_SimultaneousBurst_10000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 150000,
+      "medianOpsPerSec": 5163244.58,
+      "minOpsPerSec": 2635083.15,
+      "maxOpsPerSec": 7421554.17,
+      "medianNsPerOp": 193.677,
+      "p50Ns": 72.28,
+      "p95Ns": 1456.57,
+      "p99Ns": 3086.1,
+      "medianAllocBytesPerOp": 267.608,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        5163244.58,
+        4019271.06,
+        7421554.17,
+        5267630.76,
+        2635083.15
+      ],
+      "trialAllocBytesPerOp": [
+        267.608,
+        267.609,
+        267.608,
+        267.608,
+        267.609
+      ]
+    },
+    {
+      "name": "BclPriorityQueue_SimultaneousBurst_10000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 150000,
+      "medianOpsPerSec": 50207524.43,
+      "minOpsPerSec": 45246139,
+      "maxOpsPerSec": 60923601.8,
+      "medianNsPerOp": 19.917,
+      "p50Ns": 16.08,
+      "p95Ns": 20.94,
+      "p99Ns": 86.67,
+      "medianAllocBytesPerOp": 56.007,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        54175093.9,
+        50207524.43,
+        49830576.04,
+        45246139,
+        60923601.8
+      ],
+      "trialAllocBytesPerOp": [
+        56.007,
+        56.007,
+        56.007,
+        56.007,
+        56.007
+      ]
+    },
+    {
+      "name": "HierarchicalTimingWheel_Distributed_100000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 300000,
+      "medianOpsPerSec": 2927866.16,
+      "minOpsPerSec": 2619474.22,
+      "maxOpsPerSec": 4745799.18,
+      "medianNsPerOp": 341.546,
+      "p50Ns": 285.801,
+      "p95Ns": 627.17,
+      "p99Ns": 627.17,
+      "medianAllocBytesPerOp": 207.251,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        3578116.24,
+        2619474.22,
+        2708803.61,
+        4745799.18,
+        2927866.16
+      ],
+      "trialAllocBytesPerOp": [
+        207.251,
+        207.26,
+        207.251,
+        207.251,
+        207.251
+      ]
+    },
+    {
+      "name": "BclPriorityQueue_Distributed_100000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 300000,
+      "medianOpsPerSec": 9515562.7,
+      "minOpsPerSec": 8732658.4,
+      "maxOpsPerSec": 9669060.3,
+      "medianNsPerOp": 105.091,
+      "p50Ns": 105.452,
+      "p95Ns": 124.971,
+      "p99Ns": 124.971,
+      "medianAllocBytesPerOp": 56.001,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        9659160.43,
+        9488296.19,
+        8732658.4,
+        9669060.3,
+        9515562.7
+      ],
+      "trialAllocBytesPerOp": [
+        56.001,
+        56.001,
+        56.001,
+        56.001,
+        56.001
+      ]
+    },
+    {
+      "name": "HierarchicalTimingWheel_SimultaneousBurst_100000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 300000,
+      "medianOpsPerSec": 4318665.71,
+      "minOpsPerSec": 3999274.8,
+      "maxOpsPerSec": 5188839.15,
+      "medianNsPerOp": 231.553,
+      "p50Ns": 165.829,
+      "p95Ns": 421.589,
+      "p99Ns": 421.589,
+      "medianAllocBytesPerOp": 249.187,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        4994239.98,
+        4044860.2,
+        3999274.8,
+        4318665.71,
+        5188839.15
+      ],
+      "trialAllocBytesPerOp": [
+        249.187,
+        249.187,
+        249.187,
+        249.187,
+        249.187
+      ]
+    },
+    {
+      "name": "BclPriorityQueue_SimultaneousBurst_100000",
+      "category": "TimingWheel",
+      "specRef": "P17",
+      "trialCount": 5,
+      "operationsPerTrial": 300000,
+      "medianOpsPerSec": 54800526.09,
+      "minOpsPerSec": 40451438.05,
+      "maxOpsPerSec": 58278454.46,
+      "medianNsPerOp": 18.248,
+      "p50Ns": 18.057,
+      "p95Ns": 30.182,
+      "p99Ns": 30.182,
+      "medianAllocBytesPerOp": 56.001,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        53941311.85,
+        40451438.05,
+        54800526.09,
+        57777863.37,
+        58278454.46
+      ],
+      "trialAllocBytesPerOp": [
+        56.001,
+        56.001,
+        56.001,
+        56.001,
+        56.001
+      ]
+    },
+    {
+      "name": "Utf8JsonContentParser_10KiB_SourceGen",
+      "category": "Parsing",
+      "specRef": "\u00A710.2,W01",
+      "trialCount": 5,
+      "operationsPerTrial": 1000,
+      "medianOpsPerSec": 16965.66,
+      "minOpsPerSec": 12274.05,
+      "maxOpsPerSec": 17387.71,
+      "medianNsPerOp": 58942.6,
+      "p50Ns": 73300,
+      "p95Ns": 82000,
+      "p99Ns": 103800,
+      "medianAllocBytesPerOp": 33496,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        16965.66,
+        17387.71,
+        17340.79,
+        12274.05,
+        12738.5
+      ],
+      "trialAllocBytesPerOp": [
+        33496,
+        33496,
+        33496,
+        33496,
+        33496
+      ]
+    },
+    {
+      "name": "Utf8JsonContentParser_10KiB_Default",
+      "category": "Parsing",
+      "specRef": "\u00A710.2,W01",
+      "trialCount": 5,
+      "operationsPerTrial": 1000,
+      "medianOpsPerSec": 11578.04,
+      "minOpsPerSec": 9429.97,
+      "maxOpsPerSec": 13686.03,
+      "medianNsPerOp": 86370.4,
+      "p50Ns": 26100,
+      "p95Ns": 28400,
+      "p99Ns": 40000,
+      "medianAllocBytesPerOp": 33520,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        13085.68,
+        11456.17,
+        11578.04,
+        9429.97,
+        13686.03
+      ],
+      "trialAllocBytesPerOp": [
+        33520,
+        33520,
+        33520,
+        33520,
+        33520
+      ]
+    },
+    {
+      "name": "AngleSharpHtmlParser_GoldenSelectors",
+      "category": "Parsing",
+      "specRef": "\u00A710.2,W02",
+      "trialCount": 5,
+      "operationsPerTrial": 100,
+      "medianOpsPerSec": 1956.69,
+      "minOpsPerSec": 1759.04,
+      "maxOpsPerSec": 2024.09,
+      "medianNsPerOp": 511067,
+      "p50Ns": 467500,
+      "p95Ns": 579300,
+      "p99Ns": 748400,
+      "medianAllocBytesPerOp": 194562.24,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        1759.04,
+        1780.47,
+        1956.69,
+        1970.02,
+        2024.09
+      ],
+      "trialAllocBytesPerOp": [
+        194562.24,
+        194562.24,
+        194562.24,
+        194562.24,
+        194562.24
+      ]
+    },
+    {
+      "name": "XmlForwardContentParser_80Items",
+      "category": "Parsing",
+      "specRef": "\u00A710.2",
+      "trialCount": 5,
+      "operationsPerTrial": 300,
+      "medianOpsPerSec": 4792.83,
+      "minOpsPerSec": 4330.02,
+      "maxOpsPerSec": 4912.93,
+      "medianNsPerOp": 208645,
+      "p50Ns": 240700,
+      "p95Ns": 303500,
+      "p99Ns": 516800,
+      "medianAllocBytesPerOp": 205384,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        4912.93,
+        4719.16,
+        4792.83,
+        4834.31,
+        4330.02
+      ],
+      "trialAllocBytesPerOp": [
+        205384,
+        205384,
+        205384,
+        205384.107,
+        205384
+      ]
+    },
+    {
+      "name": "CsvStreamContentParser_100Rows",
+      "category": "Parsing",
+      "specRef": "\u00A710.2",
+      "trialCount": 5,
+      "operationsPerTrial": 300,
+      "medianOpsPerSec": 22498.37,
+      "minOpsPerSec": 20796.94,
+      "maxOpsPerSec": 23357.21,
+      "medianNsPerOp": 44447.667,
+      "p50Ns": 40800,
+      "p95Ns": 46000,
+      "p99Ns": 64000,
+      "medianAllocBytesPerOp": 33216,
+      "allocScope": "ProcessTotal",
+      "trialOpsPerSec": [
+        20796.94,
+        21052.93,
+        22498.37,
+        22568.61,
+        23357.21
+      ],
+      "trialAllocBytesPerOp": [
+        33216,
+        33216,
+        33216,
+        33216,
+        33216
+      ]
+    }
+  ]
+}

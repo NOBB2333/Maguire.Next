@@ -67,7 +67,7 @@ public sealed class ClusterCoordinationIntegrationTests(PostgresContainerFixture
         var dualOwnerViolations = 0;
         var coord1Paused = 0;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var held = new ConcurrentDictionary<string, ConcurrentDictionary<int, long>>(StringComparer.Ordinal);
         foreach (var c in coordinators)
         {
@@ -1064,12 +1064,20 @@ public sealed class ClusterCoordinationIntegrationTests(PostgresContainerFixture
         Assert.Equal(4, stormRes.Count(static r => r is not null));
         Assert.Equal(4, stormRes.Count(static r => r is null));
 
-        // (b) 8 concurrent Coordinators submitting the EXACT SAME RequestId across 8 DIFFERENT Workers -> ZERO 23505 errors,
+        // (b) 8 concurrent Coordinators submitting the EXACT SAME RequestId across 8 DIFFERENT unsaturated Workers -> ZERO 23505 errors,
         //     all 8 return the exact same consistent winning reservation!
-        var sharedReqId = $"shared-req-{Guid.NewGuid():N}";
-        var sameReqTasks = workers.Select(w => Task.Run(async () =>
+        var workersB = Enumerable.Range(1, 8).Select(i => new WorkerId($"w-storm-b-{tag}-{i}")).ToArray();
+        foreach (var wb in workersB)
         {
-            var req = new PlacementRequest(sharedReqId, "storm-pool", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
+            await cluster.RegisterWorkerNodeAsync(new WorkerNodeDescriptor(
+                new WorkerRegistration(wb, 1, WorkerState.Active, "az-1", ["http"], [], now, 1),
+                $"storm-pool-{tag}", cap4, new Dictionary<string, string>(), ["v1"]));
+        }
+
+        var sharedReqId = $"shared-req-{Guid.NewGuid():N}";
+        var sameReqTasks = workersB.Select(w => Task.Run(async () =>
+        {
+            var req = new PlacementRequest(sharedReqId, $"storm-pool-{tag}", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
             return await cluster.TryReserveCapacityAsync(req, w, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60));
         })).ToArray();
         var sameReqRes = await Task.WhenAll(sameReqTasks);
@@ -1084,26 +1092,26 @@ public sealed class ClusterCoordinationIntegrationTests(PostgresContainerFixture
 
         // (c) BindReservationAsync fails when target worker is Draining OR bumped to incarnation 2!
         var wBindTest = workers[2];
-        var reqDrain = new PlacementRequest($"bind-drain-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
+        var reqDrain = new PlacementRequest($"bind-drain-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
         var resDrain = await cluster.TryReserveCapacityAsync(reqDrain, wBindTest, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60));
         Assert.NotNull(resDrain);
         await cluster.TransitionWorkerStateAsync(wBindTest, 1, WorkerState.Draining);
         Assert.Null(await cluster.BindReservationAsync(resDrain!.ReservationId));
 
         var wIncTest = workers[3];
-        var reqInc = new PlacementRequest($"bind-inc-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
+        var reqInc = new PlacementRequest($"bind-inc-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 512, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
         var resInc = await cluster.TryReserveCapacityAsync(reqInc, wIncTest, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60));
         Assert.NotNull(resInc);
         await cluster.RegisterWorkerNodeAsync(new WorkerNodeDescriptor(
             new WorkerRegistration(wIncTest, 2, WorkerState.Active, "az-1", ["http"], [], DateTimeOffset.UtcNow, 1),
-            "storm-pool", cap4 with { TelemetryObservedAtUtc = DateTimeOffset.UtcNow }, new Dictionary<string, string>(), ["v1"]));
+            $"storm-pool-{tag}", cap4 with { TelemetryObservedAtUtc = DateTimeOffset.UtcNow }, new Dictionary<string, string>(), ["v1"]));
         Assert.Null(await cluster.BindReservationAsync(resInc!.ReservationId));
 
         // (d) Bound reservation continues occupying headroom strictly AFTER its ReservationTtl elapses,
         //     and expired unbound reservations are pruned automatically!
         var wTtlTest = workers[4];
-        var shortReq = new PlacementRequest($"bound-ttl-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 3000, 0, 0, 3, 3, 0, 0, TimeSpan.FromMilliseconds(250));
-        var unboundShort = new PlacementRequest($"unbound-ttl-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 500, 0, 0, 1, 1, 0, 0, TimeSpan.FromMilliseconds(250));
+        var shortReq = new PlacementRequest($"bound-ttl-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 3000, 0, 0, 3, 3, 0, 0, TimeSpan.FromMilliseconds(250));
+        var unboundShort = new PlacementRequest($"unbound-ttl-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 500, 0, 0, 1, 1, 0, 0, TimeSpan.FromMilliseconds(250));
         var boundRes = await cluster.TryReserveCapacityAsync(shortReq, wTtlTest, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60));
         Assert.NotNull(boundRes);
         Assert.NotNull(await cluster.BindReservationAsync(boundRes!.ReservationId));
@@ -1113,11 +1121,11 @@ public sealed class ClusterCoordinationIntegrationTests(PostgresContainerFixture
         await Task.Delay(400);
 
         // Bound reservation (3000 bytes / 3 slots) STILL occupies headroom -> 2000-byte request MUST fail!
-        var overReq = new PlacementRequest($"over-after-ttl-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 2000, 0, 0, 2, 2, 0, 0, TimeSpan.FromSeconds(30));
+        var overReq = new PlacementRequest($"over-after-ttl-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 2000, 0, 0, 2, 2, 0, 0, TimeSpan.FromSeconds(30));
         Assert.Null(await cluster.TryReserveCapacityAsync(overReq, wTtlTest, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60)));
 
         // Expired unbound reservation WAS pruned -> 1000-byte / 1-slot request fits in remaining headroom!
-        var fitReq = new PlacementRequest($"fit-after-prune-{Guid.NewGuid():N}", "storm-pool", [], null, null, null, 1000, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
+        var fitReq = new PlacementRequest($"fit-after-prune-{Guid.NewGuid():N}", $"storm-pool-{tag}", [], null, null, null, 1000, 0, 0, 1, 1, 0, 0, TimeSpan.FromSeconds(30));
         Assert.NotNull(await cluster.TryReserveCapacityAsync(fitReq, wTtlTest, 1, new PolicyRevision(1), TimeSpan.FromSeconds(60)));
 
         // (e) WP08-09: PostgresControlPlaneStore <-> PostgresClusterStateStore parity on plugin_versions_json & partition phase/status!

@@ -1,0 +1,43 @@
+# Non-sensitive runtime configuration for Crawler.Host cluster roles.
+# All credentials (DB password, auth tokens, Redis/RabbitMQ/S3 secrets) MUST come from external Secret `crawler-secrets`.
+# PostgreSQL HA and S3 Object Storage MUST be deployed via stateful HA operators or managed cloud HA services (§13.4).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: crawler-config
+  namespace: crawler-v7
+data:
+  ASPNETCORE_ENVIRONMENT: "Production"
+  CRAWLER_STORAGE_PROVIDER: "postgres"
+  CRAWLER_STORE_PATH: "/var/lib/crawler"
+  CRAWLER_HOST_ENDPOINT: "http://crawler-api.crawler-v7.svc.cluster.local:5080"
+  CRAWLER_GRPC_ENDPOINT: "http://crawler-grpc.crawler-v7.svc.cluster.local:5081"
+  CRAWLER_LOGGING_PROVIDER: "Serilog"
+  CRAWLER_LOGGING_QUEUE_CAPACITY: "8192"
+  CRAWLER_LOGGING_MAX_EVENT_BYTES: "8192"
+  CRAWLER_LOGGING_MAX_BUFFERED_BYTES: "67108864"
+  CRAWLER_LOGGING_FLUSH_TIMEOUT_MS: "3000"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4317"
+  appsettings.Production.json: |
+    {
+      "Host": {
+        "Storage": "postgres",
+        "StorePath": "/var/lib/crawler",
+        "TaskLeaseDurationMs": 60000
+      },
+      "Logging": {
+        "Provider": "Serilog",
+        "MinimumLevel": "Information",
+        "QueueCapacity": 8192,
+        "MaxEventBytes": 8192,
+        "MaxBufferedBytes": 67108864,
+        "FlushTimeoutMs": 3000,
+        "EnableConsole": true
+      },
+      "Observability": {
+        "EnableObservability": true,
+        "EnableMetrics": true,
+        "EnableTracing": true,
+        "EnableDetailedLogging": false
+      }
+    }

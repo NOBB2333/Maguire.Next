@@ -1,0 +1,43 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: crawler-api-pdb
+  namespace: crawler-v7
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: crawler-api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: crawler-coordinator-pdb
+  namespace: crawler-v7
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: crawler-coordinator
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: crawler-worker-http-pdb
+  namespace: crawler-v7
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: crawler-worker-http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: crawler-worker-asset-pdb
+  namespace: crawler-v7
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: crawler-worker-asset

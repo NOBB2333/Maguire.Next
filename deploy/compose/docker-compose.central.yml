@@ -1,0 +1,101 @@
+name: crawler-v7-central
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-crawler}"
+      POSTGRES_USER: "${POSTGRES_USER:-crawler}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crawler} -d ${POSTGRES_DB:-crawler}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+
+  rabbitmq:
+    image: rabbitmq:4.0-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-crawler}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  crawler-host:
+    image: crawler-v7/host:0.1.0
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    command:
+      - "--role"
+      - "all"
+      - "--storage"
+      - "postgres"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--grpc-urls"
+      - "http://0.0.0.0:5081"
+      - "--store"
+      - "/var/lib/crawler"
+    environment:
+      CRAWLER_DB_CONNECTION_STRING: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-crawler};Username=${POSTGRES_USER:-crawler};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      CRAWLER_REDIS_CONNECTION_STRING: "redis:6379,password=${REDIS_PASSWORD:?REDIS_PASSWORD is required},abortConnect=false"
+      CRAWLER_RABBITMQ_URI: "amqp://${RABBITMQ_USER:-crawler}:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}@rabbitmq:5672/"
+      CRAWLER_AUTH_TOKENS: "tenant=admin;token=${CRAWLER_ADMIN_TOKEN:?CRAWLER_ADMIN_TOKEN is required};role=operator;scopes=*"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+    ports:
+      - "127.0.0.1:5080:5080"
+      - "127.0.0.1:5081:5081"
+    volumes:
+      - crawler-central-data:/var/lib/crawler
+      - ../config/appsettings.central.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  postgres-data:
+  redis-data:
+  rabbitmq-data:
+  crawler-central-data:

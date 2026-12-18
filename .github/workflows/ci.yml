@@ -1,0 +1,116 @@
+name: Crawler-V7 Framework CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  verify:
+    name: Build, Governance, Tests & Smoke (Release)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pinned .NET SDK 11.0.101
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Verify active SDK version
+        run: dotnet --version
+
+      - name: Verify fixed 30-project governance & manifest hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Fixed 30 .csproj governance check (TECHNICAL-SPEC.md §2.1)
+          CSPROJ_COUNT=$(find . -name '*.csproj' -not -path '*/bin/*' -not -path '*/obj/*' | wc -l | tr -d ' ')
+          echo "Detected CSPROJ_COUNT=${CSPROJ_COUNT}"
+          if [ "${CSPROJ_COUNT}" -ne 30 ]; then
+            echo "::error::Expected exactly 30 .csproj files in Crawler.Framework, found ${CSPROJ_COUNT}."
+            exit 1
+          fi
+
+          # 2. Reject any :latest container image tags (including Kustomize newTag) in Compose / Kubernetes manifests (§13.4)
+          if grep -rnEi 'image:\s*[^#]*:latest(\s|$)|FROM\s+[^#]*:latest(\s|$)|newTag:\s*["'\'']?latest["'\'']?(\s|$)' deploy/compose deploy/kubernetes/base; then
+            echo "::error::Found forbidden ':latest' container image tag in deploy manifests."
+            exit 1
+          fi
+
+          # 3. Reject raw plaintext credential literals (snake_case, camelCase, and RABBITMQ_DEFAULT_PASS) in deploy configs & manifests (§13.3)
+          if grep -rnEi '(password|default_pass|secret_?key|access_?key|admin_?token|api_?token|bearer_?token)["'\'']?\s*[:=]\s*["'\'']?[A-Za-z0-9_!@#%^&*()-]{6,}["'\'']?' deploy/config deploy/compose deploy/kubernetes/base \
+            | grep -vE '\$\{|CHANGE_ME_VIA_ENV|secretKeyRef|credentials_file|description|enum|type|required|CRAWLER_AUTH_TOKENS|db-connection-string|auth-tokens|operator-api-token|s3-access-key|s3-secret-key|redis-connection-string|rabbitmq-uri'; then
+            echo "::error::Potential hardcoded credential detected in deploy manifests/configs."
+            exit 1
+          fi
+
+          echo "Governance & manifest hygiene checks PASSED."
+
+      - name: Restore NuGet dependencies (--locked-mode)
+        run: dotnet restore Crawler.Framework.slnx --locked-mode
+
+      - name: Build solution (Release, warnings as errors)
+        run: dotnet build Crawler.Framework.slnx -c Release --no-restore
+
+      - name: Run Unit tests (Architecture, Governance, Core Engines)
+        run: dotnet test tests/Crawler.Tests.Unit/Crawler.Tests.Unit.csproj -c Release --no-build --verbosity normal
+
+      - name: Run Contract tests (SQLite WAL, Local/S3, Parsing, Control Plane)
+        run: dotnet test tests/Crawler.Tests.Contract/Crawler.Tests.Contract.csproj -c Release --no-build --verbosity normal
+
+      - name: Run Integration tests (Testcontainers PG/Redis/RabbitMQ/Kafka + Live Host)
+        run: dotnet test tests/Crawler.Tests.Integration/Crawler.Tests.Integration.csproj -c Release --no-build --verbosity normal
+
+      - name: Run Fault Injection tests (Fencing, Crash Recovery, Rebalance, Outbox/Inbox)
+        run: dotnet test tests/Crawler.Tests.Fault/Crawler.Tests.Fault.csproj -c Release --no-build --verbosity normal
+
+      - name: Run Crawler.Samples vertical slice smoke test
+        run: dotnet samples/Crawler.Samples/bin/Release/net11.0/Crawler.Samples.dll
+
+      - name: Verify zero leaked Docker test containers
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v docker >/dev/null 2>&1; then
+            LEAKED=$(docker ps -a --filter "label=crawler.v7.test" -q || true)
+            if [ -n "${LEAKED}" ]; then
+              echo "::error::Leaked crawler.v7.test Docker container(s) detected: ${LEAKED}"
+              docker ps -a --filter "label=crawler.v7.test"
+              exit 1
+            fi
+            echo "Docker cleanup check PASSED (0 leaked containers)."
+          fi
+
+      - name: Record informational microbenchmark summary on manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          dotnet benchmarks/Crawler.Benchmarks.Micro/bin/Release/net11.0/Crawler.Benchmarks.Micro.dll --summary-json benchmarks/results/ci-informational
+        continue-on-error: false
+
+      - name: Upload informational microbenchmark artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: micro-benchmark-ci-informational
+          path: benchmarks/results/ci-informational/
+          retention-days: 14

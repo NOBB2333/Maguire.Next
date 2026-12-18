@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: crawler-grpc
+  namespace: crawler-v7
+  labels:
+    app.kubernetes.io/name: crawler-grpc
+    app.kubernetes.io/component: coordinator
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: coordinator
+  ports:
+    - name: grpc
+      port: 5081
+      targetPort: grpc
+      protocol: TCP
+      appProtocol: grpc

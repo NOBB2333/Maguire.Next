@@ -1,0 +1,34 @@
+# Crawler V7 Framework — Kubernetes Kustomize Base (TECHNICAL-SPEC.md §13.4)
+#
+# IMPORTANT HA ARCHITECTURAL NOTE (§13.4):
+# PostgreSQL (authoritative L2 state) and S3-compatible Object Storage (L3 cold segments & assets)
+# MUST be provisioned via dedicated stateful HA operators (e.g., CloudNativePG / Patroni / managed PostgreSQL HA
+# and managed S3 or dedicated SeaweedFS cluster) — NEVER simulated with stateless Kubernetes Deployments.
+# Provision Secret `crawler-secrets` externally (SealedSecrets / External Secrets Operator / KMS) before applying.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: crawler-v7
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: crawler-v7
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment-api.yaml
+  - deployment-coordinator.yaml
+  - deployment-worker-http.yaml
+  - deployment-worker-asset.yaml
+  - service-api.yaml
+  - service-grpc.yaml
+  - pdb.yaml
+  - hpa-worker.yaml
+
+images:
+  - name: crawler-v7/host
+    newTag: "0.1.0"

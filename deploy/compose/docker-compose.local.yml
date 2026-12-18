@@ -1,0 +1,59 @@
+name: crawler-v7-local
+
+services:
+  crawler-host:
+    image: crawler-v7/host:0.1.0
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    command:
+      - "--role"
+      - "all"
+      - "--storage"
+      - "sqlite"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--grpc-urls"
+      - "http://0.0.0.0:5081"
+      - "--store"
+      - "/var/lib/crawler"
+    environment:
+      CRAWLER_AUTH_TOKENS: "tenant=admin;token=${CRAWLER_ADMIN_TOKEN:?CRAWLER_ADMIN_TOKEN is required};role=operator;scopes=*"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+    ports:
+      - "127.0.0.1:5080:5080"
+      - "127.0.0.1:5081:5081"
+    volumes:
+      - crawler-local-data:/var/lib/crawler
+      - ../config/appsettings.embedded.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  workload-server:
+    image: crawler-v7/workload-server:0.1.0
+    build:
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: workload-server
+    profiles: ["workload"]
+    restart: unless-stopped
+    command:
+      - "--urls"
+      - "http://0.0.0.0:5090"
+    ports:
+      - "127.0.0.1:5090:5090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5090/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  crawler-local-data:

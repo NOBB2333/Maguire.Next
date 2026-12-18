@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crawler-v7.local/schemas/crawler-config.schema.json",
+  "title": "Crawler V7 Host Configuration Schema",
+  "description": "Typed, bounded production configuration schema for Crawler.Host (TECHNICAL-SPEC.md §13.3–§13.4, Design 11 §4).",
+  "type": "object",
+  "required": ["Host", "Storage", "Logging", "Observability"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "Host": {
+      "type": "object",
+      "required": ["Role", "Urls", "StorePath"],
+      "properties": {
+        "Role": {
+          "type": "string",
+          "enum": ["all", "api", "coordinator", "worker"]
+        },
+        "Urls": {
+          "type": "string",
+          "minLength": 1
+        },
+        "GrpcUrls": {
+          "type": "string"
+        },
+        "StorePath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "WorkerId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "TaskLeaseDurationMs": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 3600000
+        }
+      }
+    },
+    "Storage": {
+      "type": "object",
+      "required": ["Provider"],
+      "properties": {
+        "Provider": {
+          "type": "string",
+          "enum": ["sqlite", "postgres", "postgresql"]
+        },
+        "ConnectionString": {
+          "type": "string",
+          "description": "Use environment placeholder (${POSTGRES_PASSWORD}) or secret mount; never commit plaintext credentials."
+        },
+        "SegmentStore": {
+          "type": "object",
+          "properties": {
+            "Provider": {
+              "type": "string",
+              "enum": ["local", "s3"]
+            },
+            "RootDirectory": {
+              "type": "string"
+            },
+            "Bucket": {
+              "type": "string"
+            }
+          }
+        },
+        "ObjectStore": {
+          "type": "object",
+          "properties": {
+            "Provider": {
+              "type": "string",
+              "enum": ["local", "s3"]
+            },
+            "RootDirectory": {
+              "type": "string"
+            },
+            "Endpoint": {
+              "type": "string"
+            },
+            "Bucket": {
+              "type": "string"
+            },
+            "AccessKey": {
+              "type": "string"
+            },
+            "SecretKey": {
+              "type": "string"
+            },
+            "ForcePathStyle": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "Coordination": {
+      "type": "object",
+      "properties": {
+        "Redis": {
+          "type": "object",
+          "properties": {
+            "Enabled": { "type": "boolean" },
+            "ConnectionString": { "type": "string" }
+          }
+        }
+      }
+    },
+    "Messaging": {
+      "type": "object",
+      "properties": {
+        "RabbitMq": {
+          "type": "object",
+          "properties": {
+            "Enabled": { "type": "boolean" },
+            "AmqpUri": { "type": "string" }
+          }
+        },
+        "Kafka": {
+          "type": "object",
+          "properties": {
+            "Enabled": { "type": "boolean" },
+            "BootstrapServers": { "type": "string" },
+            "Acks": { "type": "string", "enum": ["all", "leader", "none"] },
+            "EnableIdempotence": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "Cluster": {
+      "type": "object",
+      "properties": {
+        "PartitionCount": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "CoordinatorLeaseDurationSeconds": { "type": "integer", "minimum": 5, "maximum": 300 },
+        "WorkerHeartbeatIntervalSeconds": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "WorkerDrainTimeoutSeconds": { "type": "integer", "minimum": 5, "maximum": 3600 }
+      }
+    },
+    "ControlPlane": {
+      "type": "object",
+      "properties": {
+        "EnableAuthentication": { "type": "boolean" },
+        "AuthTokensEnvVar": { "type": "string" },
+        "InlineResultMaxBytes": { "type": "integer", "minimum": 1024, "maximum": 4194304 },
+        "MaxSyncWaitTimeoutMs": { "type": "integer", "minimum": 100, "maximum": 120000 },
+        "WorkerMaxConcurrentTasks": { "type": "integer", "minimum": 1, "maximum": 4096 }
+      }
+    },
+    "Logging": {
+      "type": "object",
+      "description": "Serilog is the sole official production logging provider with strictly bounded queues and byte budgets (Design 11 §1, §4).",
+      "required": ["Provider", "QueueCapacity", "MaxEventBytes", "MaxBufferedBytes", "FlushTimeoutMs"],
+      "properties": {
+        "Provider": {
+          "type": "string",
+          "const": "Serilog"
+        },
+        "MinimumLevel": {
+          "type": "string",
+          "enum": ["Verbose", "Debug", "Information", "Warning", "Error", "Fatal"]
+        },
+        "QueueCapacity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "MaxEventBytes": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 1048576
+        },
+        "MaxBufferedBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1073741824
+        },
+        "FlushTimeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 60000
+        },
+        "EnableConsole": {
+          "type": "boolean"
+        },
+        "FilePath": {
+          "type": "string"
+        }
+      }
+    },
+    "Observability": {
+      "type": "object",
+      "properties": {
+        "EnableObservability": { "type": "boolean" },
+        "EnableMetrics": { "type": "boolean" },
+        "EnableTracing": { "type": "boolean" },
+        "EnableDetailedLogging": { "type": "boolean" },
+        "OtlpEndpoint": { "type": "string" }
+      }
+    },
+    "Transport": {
+      "type": "object",
+      "properties": {
+        "MaxConnectionsPerServer": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "MaxBufferedResponseBytes": { "type": "integer", "minimum": 1024, "maximum": 67108864 },
+        "MaxDecompressedBytes": { "type": "integer", "minimum": 1024, "maximum": 268435456 },
+        "MaxDecompressionRatio": { "type": "number", "minimum": 1.0, "maximum": 1000.0 },
+        "BlockPrivateNetworks": { "type": "boolean" }
+      }
+    },
+    "Resources": {
+      "type": "object",
+      "properties": {
+        "GlobalRequestConcurrency": { "type": "integer", "minimum": 1 },
+        "GlobalBufferedBytesCap": { "type": "integer", "minimum": 65536 }
+      }
+    }
+  }
+}

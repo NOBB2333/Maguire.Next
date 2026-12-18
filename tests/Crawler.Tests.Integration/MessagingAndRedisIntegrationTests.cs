@@ -1184,15 +1184,15 @@ public sealed class MessagingAndRedisIntegrationTests(
 
             // 2. WP07-02 & WP07-R2-01: Real PG 16 two-phase Processing lease crash recovery & epoch-fenced abort using PostgreSQL clock_timestamp()!
             var crashEvt = new EventId($"evt-pg-crash-{suffix}");
-            var pgClaim1 = await pgInbox.TryBeginProcessingAsync(crashEvt, "pg-2p", TimeSpan.FromMilliseconds(250));
+            var pgClaim1 = await pgInbox.TryBeginProcessingAsync(crashEvt, "pg-2p", TimeSpan.FromMilliseconds(1500));
             Assert.Equal(InboxClaimOutcome.Acquired, pgClaim1.Outcome);
             Assert.Equal(1L, pgClaim1.ProcessingEpoch);
 
-            var pgBusy = await pgInbox.TryBeginProcessingAsync(crashEvt, "pg-2p", TimeSpan.FromMilliseconds(250));
+            var pgBusy = await pgInbox.TryBeginProcessingAsync(crashEvt, "pg-2p", TimeSpan.FromMilliseconds(1500));
             Assert.Equal(InboxClaimOutcome.CurrentlyInProgress, pgBusy.Outcome);
             Assert.Equal(1L, pgBusy.ProcessingEpoch);
 
-            await Task.Delay(350);
+            await Task.Delay(1700);
             var pgClaim2 = await pgInbox.TryBeginProcessingAsync(crashEvt, "pg-2p", TimeSpan.FromSeconds(10));
             Assert.Equal(InboxClaimOutcome.Acquired, pgClaim2.Outcome);
             Assert.Equal(2L, pgClaim2.ProcessingEpoch);

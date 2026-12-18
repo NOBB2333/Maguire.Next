@@ -1,0 +1,267 @@
+name: crawler-v7-cluster
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-crawler}"
+      POSTGRES_USER: "${POSTGRES_USER:-crawler}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - postgres-cluster-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crawler} -d ${POSTGRES_DB:-crawler}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+    volumes:
+      - redis-cluster-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:4.0-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: "${RABBITMQ_USER:-crawler}"
+      RABBITMQ_DEFAULT_PASS: "${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}"
+    volumes:
+      - rabbitmq-cluster-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  kafka:
+    image: apache/kafka:3.9.0
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      CLUSTER_ID: "${KAFKA_CLUSTER_ID:-MkU3OEVBNTcwNTJENDM2Qk}"
+    volumes:
+      - kafka-cluster-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.85
+    restart: unless-stopped
+    command:
+      - "server"
+      - "-dir=/data"
+      - "-s3"
+      - "-s3.port=8333"
+      - "-volume.max=100"
+    volumes:
+      - seaweedfs-cluster-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  crawler-api:
+    image: crawler-v7/host:0.1.0
+    build: &crawler-host-build
+      context: ../..
+      dockerfile: deploy/compose/Dockerfile
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command:
+      - "--role"
+      - "api"
+      - "--storage"
+      - "postgres"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--grpc-urls"
+      - "http://0.0.0.0:5081"
+      - "--store"
+      - "/var/lib/crawler"
+      - "--worker-id"
+      - "crawler-api-1"
+    environment: &cluster-common-env
+      CRAWLER_DB_CONNECTION_STRING: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-crawler};Username=${POSTGRES_USER:-crawler};Password=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      CRAWLER_REDIS_CONNECTION_STRING: "redis:6379,password=${REDIS_PASSWORD:?REDIS_PASSWORD is required},abortConnect=false"
+      CRAWLER_RABBITMQ_URI: "amqp://${RABBITMQ_USER:-crawler}:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}@rabbitmq:5672/"
+      CRAWLER_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+      CRAWLER_S3_ENDPOINT: "http://seaweedfs:8333"
+      CRAWLER_S3_ACCESS_KEY: "${S3_ACCESS_KEY:?S3_ACCESS_KEY is required}"
+      CRAWLER_S3_SECRET_KEY: "${S3_SECRET_KEY:?S3_SECRET_KEY is required}"
+      CRAWLER_AUTH_TOKENS: "tenant=admin;token=${CRAWLER_ADMIN_TOKEN:?CRAWLER_ADMIN_TOKEN is required};role=operator;scopes=*"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+    ports:
+      - "127.0.0.1:5080:5080"
+      - "127.0.0.1:5081:5081"
+    volumes:
+      - crawler-api-data:/var/lib/crawler
+      - ../config/appsettings.cluster.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  crawler-coordinator:
+    image: crawler-v7/host:0.1.0
+    build: *crawler-host-build
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    command:
+      - "--role"
+      - "coordinator"
+      - "--storage"
+      - "postgres"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--grpc-urls"
+      - "http://0.0.0.0:5081"
+      - "--store"
+      - "/var/lib/crawler"
+      - "--worker-id"
+      - "crawler-coordinator-1"
+    environment: *cluster-common-env
+    volumes:
+      - crawler-coordinator-data:/var/lib/crawler
+      - ../config/appsettings.cluster.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  crawler-worker-http:
+    image: crawler-v7/host:0.1.0
+    build: *crawler-host-build
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      crawler-coordinator:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    command:
+      - "--role"
+      - "worker"
+      - "--storage"
+      - "postgres"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--store"
+      - "/var/lib/crawler"
+      - "--worker-id"
+      - "crawler-worker-http-1"
+    environment:
+      <<: *cluster-common-env
+      CRAWLER_WORKER_POOL: "http"
+    volumes:
+      - crawler-worker-http-data:/var/lib/crawler
+      - ../config/appsettings.cluster.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  crawler-worker-asset:
+    image: crawler-v7/host:0.1.0
+    build: *crawler-host-build
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      crawler-coordinator:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+    command:
+      - "--role"
+      - "worker"
+      - "--storage"
+      - "postgres"
+      - "--urls"
+      - "http://0.0.0.0:5080"
+      - "--store"
+      - "/var/lib/crawler"
+      - "--worker-id"
+      - "crawler-worker-asset-1"
+    environment:
+      <<: *cluster-common-env
+      CRAWLER_WORKER_POOL: "assets"
+    volumes:
+      - crawler-worker-asset-data:/var/lib/crawler
+      - ../config/appsettings.cluster.json:/app/appsettings.Production.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+# Shared named bridge network so docker-compose.observability.yml can resolve crawler-* services
+# whether composed together (-f docker-compose.cluster.yml -f docker-compose.observability.yml) or joined separately.
+networks:
+  default:
+    name: crawler-v7-net
+    driver: bridge
+
+volumes:
+  postgres-cluster-data:
+  redis-cluster-data:
+  rabbitmq-cluster-data:
+  kafka-cluster-data:
+  seaweedfs-cluster-data:
+  crawler-api-data:
+  crawler-coordinator-data:
+  crawler-worker-http-data:
+  crawler-worker-asset-data:
