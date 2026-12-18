@@ -88,6 +88,18 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public PostgresTaskBlockStore CreateTaskBlockStore() =>
         new(_options, _dataSource, _externalIdAllocator, AllocateTaskIdsOutsideTxAsync);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresOutboxStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresOutboxStore CreateOutboxStore() =>
+        new(_options, _dataSource);
+
+    /// <summary>Creates a shared-pool <see cref="PostgresInboxStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresInboxStore CreateInboxStore() =>
+        new(_options, _dataSource);
+
+    /// <summary>Creates a shared-pool <see cref="PostgresIncrementalStateStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresIncrementalStateStore CreateIncrementalStateStore() =>
+        new(_options, _dataSource);
+
     internal PostgresTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
         new(_options, _dataSource, _externalIdAllocator, AllocateTaskIdsOutsideTxAsync, faultInjectionHook);
 

@@ -23,6 +23,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the additive V005 L3 cold segment manifests, task blocks, overrides, and block-ordinal task lineage migration.</summary>
     public const string ColdStorageSchemaVersion = "V005_ColdSegmentsAndTaskBlocks";
 
+    /// <summary>Gets the identifier of the additive V006 four-layer incremental state and outbox/inbox delivery migration.</summary>
+    public const string IncrementalAndDeliverySchemaVersion = "V006_IncrementalAndDelivery";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -178,6 +181,24 @@ public sealed class SqliteMigrationRunner
 
                     applied.Add(ColdStorageSchemaVersion);
                 }
+
+                var v006Applied = await IsMigrationAppliedAsync(conn, tx, IncrementalAndDeliverySchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v006Applied)
+                {
+                    await ApplyV006IncrementalAndDeliveryMigrationAsync(conn, tx, token).ConfigureAwait(false);
+
+                    await using var insertV006 = conn.CreateCommand();
+                    insertV006.Transaction = tx;
+                    insertV006.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV006.Parameters.AddWithValue("@v", IncrementalAndDeliverySchemaVersion);
+                    insertV006.Parameters.AddWithValue("@d", "Additive V006 events_outbox lease/dead-letter extensions, runtime_incremental_refresh, runtime_incremental_validator, runtime_business_entity, and runtime_business_entity_history");
+                    insertV006.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV006.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(IncrementalAndDeliverySchemaVersion);
+                }
             },
             ct).ConfigureAwait(false);
 
@@ -279,6 +300,21 @@ public sealed class SqliteMigrationRunner
             .ConfigureAwait(false);
 
         await ExecuteSqlAsync(conn, tx, V005ColdStorageTablesAndIndexesSql, ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask ApplyV006IncrementalAndDeliveryMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        await EnsureColumnExistsAsync(conn, tx, "events_inbox", "status", "INTEGER NOT NULL DEFAULT 1", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "events_inbox", "processing_lease_until_utc", "INTEGER NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "events_inbox", "processing_epoch", "INTEGER NOT NULL DEFAULT 0", ct)
+            .ConfigureAwait(false);
+
+        await ExecuteSqlAsync(conn, tx, V006IncrementalAndDeliveryTablesAndIndexesSql, ct).ConfigureAwait(false);
     }
 
     private static async ValueTask EnsureColumnExistsAsync(
@@ -934,5 +970,124 @@ public sealed class SqliteMigrationRunner
         CREATE UNIQUE INDEX IF NOT EXISTS ux_runtime_task_block_ordinal
             ON runtime_task (block_id, block_ordinal)
             WHERE block_id IS NOT NULL;
+        """;
+
+    private const string V006IncrementalAndDeliveryTablesAndIndexesSql =
+        """
+        CREATE TABLE IF NOT EXISTS events_outbox_v6 (
+            event_id TEXT PRIMARY KEY,
+            run_id TEXT NULL,
+            tenant_id TEXT NULL,
+            task_id INTEGER NULL,
+            topic TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            payload_utf8 BLOB NOT NULL,
+            partition_key TEXT NULL,
+            status INTEGER NOT NULL DEFAULT 0,
+            delivery_attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at_utc INTEGER NOT NULL,
+            claimed_until_utc INTEGER NULL,
+            claim_epoch INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            delivered_at_utc INTEGER NULL,
+            dead_lettered_at_utc INTEGER NULL
+        );
+
+        INSERT OR IGNORE INTO events_outbox_v6 (
+            event_id, run_id, tenant_id, task_id, topic, event_type, schema_version,
+            payload_utf8, partition_key, status, delivery_attempts, next_attempt_at_utc,
+            claimed_until_utc, claim_epoch, last_error, created_at_utc, delivered_at_utc, dead_lettered_at_utc
+        )
+        SELECT event_id, run_id, NULL, task_id, topic, event_type, schema_version,
+               payload_utf8, partition_key, status, delivery_attempts, next_attempt_at_utc,
+               NULL, 0, last_error, created_at_utc, delivered_at_utc, NULL
+        FROM events_outbox;
+
+        DROP TABLE events_outbox;
+        ALTER TABLE events_outbox_v6 RENAME TO events_outbox;
+
+        CREATE INDEX IF NOT EXISTS ix_events_outbox_pending
+            ON events_outbox (status, next_attempt_at_utc);
+
+        CREATE INDEX IF NOT EXISTS ix_events_outbox_claimable
+            ON events_outbox (next_attempt_at_utc, created_at_utc, event_id)
+            WHERE status = 0;
+
+        CREATE INDEX IF NOT EXISTS ix_events_inbox_consumer_event
+            ON events_inbox (consumer_id, event_id);
+
+        CREATE TABLE IF NOT EXISTS runtime_incremental_refresh (
+            tenant_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            last_checked_at_utc INTEGER NOT NULL,
+            last_changed_at_utc INTEGER NULL,
+            consecutive_unchanged INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_unchanged >= 0),
+            observed_change_rate REAL NOT NULL DEFAULT 0.0 CHECK (observed_change_rate >= 0.0 AND observed_change_rate <= 1.0),
+            current_interval_ticks INTEGER NOT NULL CHECK (current_interval_ticks > 0),
+            next_check_at_utc INTEGER NOT NULL,
+            last_full_rescan_at_utc INTEGER NULL,
+            last_cursor TEXT NULL,
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, group_id, entity_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_incremental_refresh_due
+            ON runtime_incremental_refresh (tenant_id, group_id, next_check_at_utc, entity_key);
+
+        CREATE TABLE IF NOT EXISTS runtime_incremental_validator (
+            tenant_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            vary_key TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            etag TEXT NULL,
+            last_modified_utc INTEGER NULL,
+            api_version_or_cursor TEXT NULL,
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            cached_content_sha256 TEXT NULL,
+            cached_payload_ref TEXT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, source_id, auth_scope, vary_key, canonical_url)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_business_entity (
+            tenant_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            business_hash_sha256 TEXT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            canonical_payload_json TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            last_checked_at_utc INTEGER NOT NULL,
+            last_changed_at_utc INTEGER NOT NULL,
+            last_run_id TEXT NULL,
+            last_task_id INTEGER NULL,
+            PRIMARY KEY (tenant_id, entity_type, entity_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_business_entity_history (
+            tenant_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version >= 1),
+            business_hash_sha256 TEXT NOT NULL,
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            canonical_payload_json TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            run_id TEXT NULL,
+            task_id INTEGER NULL,
+            changed_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, entity_type, entity_key, version),
+            FOREIGN KEY (tenant_id, entity_type, entity_key)
+                REFERENCES runtime_business_entity (tenant_id, entity_type, entity_key)
+        );
         """;
 }

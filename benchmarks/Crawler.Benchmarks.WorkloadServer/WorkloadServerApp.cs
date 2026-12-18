@@ -1114,6 +1114,60 @@ public sealed class WorkloadServerApp : IAsyncDisposable
                 """;
             return Results.Content(html, "text/html; charset=utf-8");
         });
+
+        // GET /api/incremental/product/{sku} (live ETag/Last-Modified/304 endpoint for P16/W08 incremental verification)
+        app.MapGet("/api/incremental/product/{sku}", (string sku, HttpContext ctx) =>
+        {
+            var entry = state.GetOrCreateIncrementalProduct(sku);
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                sku = entry.Sku,
+                price = entry.Price,
+                currency = "USD",
+                revision = entry.Revision,
+            });
+            var sha = Convert.ToHexStringLower(SHA256.HashData(payload));
+            var etag = $"\"{sha[..16]}\"";
+
+            ctx.Response.Headers.ETag = etag;
+            ctx.Response.Headers.LastModified = entry.LastModifiedUtc.ToString("R", CultureInfo.InvariantCulture);
+            ctx.Response.Headers.Vary = "Accept-Encoding";
+            ctx.Response.Headers["X-Product-Revision"] = entry.Revision.ToString(CultureInfo.InvariantCulture);
+
+            var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(ifNoneMatch) &&
+                string.Equals(ifNoneMatch.Trim(), etag, StringComparison.Ordinal))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status304NotModified;
+                return Task.CompletedTask;
+            }
+
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.ContentType = "application/json; charset=utf-8";
+            ctx.Response.ContentLength = payload.Length;
+            return ctx.Response.Body.WriteAsync(payload, ctx.RequestAborted).AsTask();
+        });
+
+        // POST /api/incremental/product/{sku}/price?price=49.95 (mutates synthetic price to trigger real change detection)
+        app.MapPost("/api/incremental/product/{sku}/price", (string sku, HttpContext ctx) =>
+        {
+            var rawPrice = ctx.Request.Query["price"].FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(rawPrice) ||
+                !decimal.TryParse(rawPrice, NumberStyles.Number, CultureInfo.InvariantCulture, out var newPrice) ||
+                newPrice < 0m)
+            {
+                return Results.BadRequest(new { error = "invalid_price" });
+            }
+
+            var updated = state.UpdateIncrementalProductPrice(sku, Math.Round(newPrice, 2));
+            return Results.Json(new
+            {
+                sku = updated.Sku,
+                price = updated.Price,
+                revision = updated.Revision,
+                lastModifiedUtc = updated.LastModifiedUtc,
+            });
+        });
     }
 
     private static async Task WriteDeterministicStreamAsync(
@@ -1327,6 +1381,7 @@ public sealed class WorkloadServerApp : IAsyncDisposable
         private readonly ConcurrentDictionary<string, IssuedSession> _sessions = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _flakyCounters = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _rotatingCounters = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, IncrementalProductState> _incrementalProducts = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<(int Seed, string Token, long Size), string> _shaCache = new();
         private readonly ConcurrentDictionary<int, byte[]> _gzipBombCache = new();
         private long _sessionSeq;
@@ -1360,6 +1415,24 @@ public sealed class WorkloadServerApp : IAsyncDisposable
         public int IncrementRotating(string key) =>
             _rotatingCounters.AddOrUpdate(key, 1, static (_, current) => current + 1);
 
+        public IncrementalProductState GetOrCreateIncrementalProduct(string sku)
+        {
+            var normalized = sku.Trim();
+            return _incrementalProducts.GetOrAdd(
+                normalized,
+                k => new IncrementalProductState(k, 19.99m, 1, options.TimeProvider.GetUtcNow()));
+        }
+
+        public IncrementalProductState UpdateIncrementalProductPrice(string sku, decimal newPrice)
+        {
+            var normalized = sku.Trim();
+            var now = options.TimeProvider.GetUtcNow();
+            return _incrementalProducts.AddOrUpdate(
+                normalized,
+                k => new IncrementalProductState(k, newPrice, 1, now),
+                (_, current) => new IncrementalProductState(current.Sku, newPrice, current.Revision + 1, now));
+        }
+
         public string GetOrComputeSha256(int seed, string token, long size) =>
             _shaCache.GetOrAdd((seed, token, size), static k => WorkloadGoldenData.ComputeDeterministicSha256Hex(k.Seed, k.Token, k.Size));
 
@@ -1385,4 +1458,6 @@ public sealed class WorkloadServerApp : IAsyncDisposable
     }
 
     private sealed record IssuedSession(string SessionId, string SigningSecret, DateTimeOffset ExpiresAtUtc);
+
+    private sealed record IncrementalProductState(string Sku, decimal Price, int Revision, DateTimeOffset LastModifiedUtc);
 }

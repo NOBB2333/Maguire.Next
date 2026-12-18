@@ -689,7 +689,7 @@ public sealed class OpenControlPlaneAcceptanceTests : IDisposable
         var crossTenantGrpcEx = await Assert.ThrowsAsync<RpcException>(() => grpcB.GetInvocationAsync(grpcInvoke.InvocationId).AsTask());
         Assert.Equal(StatusCode.PermissionDenied, crossTenantGrpcEx.StatusCode);
 
-        // 20. CLI `migrate` command on a fresh SQLite DB (V001-V005 applied, second run 0 applied).
+        // 20. CLI `migrate` command on a fresh SQLite DB (V001-V006 applied, second run 0 applied).
         var freshMigrateDb = Path.Combine(_tempRoot, "cli-migrate-check.db");
         using (var sw1 = new StringWriter())
         using (var err1 = new StringWriter())
@@ -698,7 +698,7 @@ public sealed class OpenControlPlaneAcceptanceTests : IDisposable
             Assert.Equal(CliJsonOutput.ExitSuccess, code1);
             using var doc = JsonDocument.Parse(sw1.ToString());
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal(5, doc.RootElement.GetProperty("appliedCount").GetInt32());
+            Assert.Equal(6, doc.RootElement.GetProperty("appliedCount").GetInt32());
         }
 
         using (var sw2 = new StringWriter())

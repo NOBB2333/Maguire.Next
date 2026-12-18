@@ -71,6 +71,18 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public SqliteTaskBlockStore CreateTaskBlockStore() =>
         new(_context, ownsContext: false, _timeProvider, _externalIdAllocator);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteOutboxStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteOutboxStore CreateOutboxStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
+    /// <summary>Creates a shared-gate <see cref="SqliteInboxStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteInboxStore CreateInboxStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
+    /// <summary>Creates a shared-gate <see cref="SqliteIncrementalStateStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteIncrementalStateStore CreateIncrementalStateStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
     internal SqliteTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
         new(_context, ownsContext: false, _timeProvider, _externalIdAllocator, faultInjectionHook);
 

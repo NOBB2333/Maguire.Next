@@ -24,6 +24,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the additive V005 L3 cold segment manifests, task blocks, overrides, and block-ordinal task lineage migration.</summary>
     public const string ColdStorageSchemaVersion = "V005_ColdSegmentsAndTaskBlocks";
 
+    /// <summary>Gets the version identifier of the additive V006 four-layer incremental state and outbox/inbox delivery migration.</summary>
+    public const string IncrementalAndDeliverySchemaVersion = "V006_IncrementalAndDelivery";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -182,6 +185,23 @@ public sealed class PostgresMigrationRunner
                     await recordV005Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(ColdStorageSchemaVersion);
+                }
+
+                var v006Exists = await IsMigrationAppliedAsync(conn, tx, IncrementalAndDeliverySchemaVersion, ct).ConfigureAwait(false);
+                if (!v006Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V006IncrementalAndDeliverySchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV006Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV006Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV006Cmd.Parameters.AddWithValue("@v", IncrementalAndDeliverySchemaVersion);
+                    recordV006Cmd.Parameters.AddWithValue("@d", "Additive V006 events.outbox lease/dead-letter extensions, runtime.incremental_refresh, runtime.incremental_validator, runtime.business_entity, and runtime.business_entity_history");
+                    await recordV006Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(IncrementalAndDeliverySchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -1021,5 +1041,118 @@ public sealed class PostgresMigrationRunner
 
         ALTER TABLE runtime.run_partition_counters
             ADD COLUMN IF NOT EXISTS skipped_cancelled_count BIGINT NOT NULL DEFAULT 0;
+        """;
+
+    private const string V006IncrementalAndDeliverySchemaSql =
+        """
+        DO $$
+        DECLARE fk_name TEXT;
+        BEGIN
+            FOR fk_name IN
+                SELECT tc.constraint_name
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.constraint_column_usage ccu
+                  ON tc.constraint_name = ccu.constraint_name
+                 AND tc.constraint_schema = ccu.constraint_schema
+                WHERE tc.table_schema = 'events'
+                  AND tc.table_name = 'outbox'
+                  AND tc.constraint_type = 'FOREIGN KEY'
+                  AND ccu.table_schema = 'runtime'
+                  AND ccu.table_name = 'run'
+            LOOP
+                EXECUTE format('ALTER TABLE events.outbox DROP CONSTRAINT %I', fk_name);
+            END LOOP;
+        END $$;
+
+        ALTER TABLE events.outbox
+            ALTER COLUMN run_id DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS tenant_id TEXT NULL,
+            ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS dead_lettered_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0;
+
+        CREATE INDEX IF NOT EXISTS ix_events_outbox_claimable
+            ON events.outbox (next_attempt_at, created_at, event_id)
+            WHERE status = 0;
+
+        ALTER TABLE events.inbox
+            ADD COLUMN IF NOT EXISTS status SMALLINT NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS processing_lease_until TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS processing_epoch BIGINT NOT NULL DEFAULT 0;
+
+        CREATE INDEX IF NOT EXISTS ix_events_inbox_consumer_event
+            ON events.inbox (consumer_id, event_id);
+
+        CREATE TABLE IF NOT EXISTS runtime.incremental_refresh (
+            tenant_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            last_checked_at TIMESTAMPTZ NOT NULL,
+            last_changed_at TIMESTAMPTZ NULL,
+            consecutive_unchanged INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_unchanged >= 0),
+            observed_change_rate DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (observed_change_rate >= 0.0 AND observed_change_rate <= 1.0),
+            current_interval_ms BIGINT NOT NULL CHECK (current_interval_ms > 0),
+            next_check_at TIMESTAMPTZ NOT NULL,
+            last_full_rescan_at TIMESTAMPTZ NULL,
+            last_cursor TEXT NULL,
+            version BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (tenant_id, group_id, entity_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_incremental_refresh_due
+            ON runtime.incremental_refresh (tenant_id, group_id, next_check_at, entity_key);
+
+        CREATE TABLE IF NOT EXISTS runtime.incremental_validator (
+            tenant_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            vary_key TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            etag TEXT NULL,
+            last_modified TIMESTAMPTZ NULL,
+            api_version_or_cursor TEXT NULL,
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            cached_content_sha256 TEXT NULL,
+            cached_payload_ref TEXT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (tenant_id, source_id, auth_scope, vary_key, canonical_url)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.business_entity (
+            tenant_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            business_hash_sha256 TEXT NOT NULL,
+            version BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            canonical_payload_json TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            last_checked_at TIMESTAMPTZ NOT NULL,
+            last_changed_at TIMESTAMPTZ NOT NULL,
+            last_run_id TEXT NULL,
+            last_task_id BIGINT NULL,
+            PRIMARY KEY (tenant_id, entity_type, entity_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.business_entity_history (
+            tenant_id TEXT NOT NULL,
+            entity_type TEXT NOT NULL,
+            entity_key TEXT NOT NULL,
+            version BIGINT NOT NULL CHECK (version >= 1),
+            business_hash_sha256 TEXT NOT NULL,
+            parser_version TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+            canonical_payload_json TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            run_id TEXT NULL,
+            task_id BIGINT NULL,
+            changed_at TIMESTAMPTZ NOT NULL,
+            PRIMARY KEY (tenant_id, entity_type, entity_key, version),
+            FOREIGN KEY (tenant_id, entity_type, entity_key)
+                REFERENCES runtime.business_entity (tenant_id, entity_type, entity_key)
+        );
         """;
 }
