@@ -21,6 +21,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Protobuf Include="Protos\crawler_control.proto" GrpcServices="Server" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.AspNetCore" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="all" />

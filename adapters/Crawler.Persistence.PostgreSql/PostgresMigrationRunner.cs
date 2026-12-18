@@ -15,6 +15,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the additive V002 scheduling, quota authority, and trigger occurrence migration.</summary>
     public const string SchedulingSchemaVersion = "V002_SchedulingQuotaAndTriggers";
 
+    /// <summary>Gets the version identifier of the additive V003 open control plane, idempotency, run events, and subscription delivery migration.</summary>
+    public const string ControlPlaneSchemaVersion = "V003_OpenControlPlane";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -122,6 +125,23 @@ public sealed class PostgresMigrationRunner
                     await recordV002Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(SchedulingSchemaVersion);
+                }
+
+                var v003Exists = await IsMigrationAppliedAsync(conn, tx, ControlPlaneSchemaVersion, ct).ConfigureAwait(false);
+                if (!v003Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V003ControlPlaneSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV003Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV003Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV003Cmd.Parameters.AddWithValue("@v", ControlPlaneSchemaVersion);
+                    recordV003Cmd.Parameters.AddWithValue("@d", "Additive V003 open control plane: idempotency, control operations, run events/horizon, subscriptions/deliveries, and task/invocation query indexes");
+                    await recordV003Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(ControlPlaneSchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -629,5 +649,133 @@ public sealed class PostgresMigrationRunner
 
         CREATE INDEX IF NOT EXISTS idx_runtime_trigger_occurrence_plan_seq
             ON runtime.trigger_occurrence (plan_id, occurrence_seq);
+        """;
+
+    private const string V003ControlPlaneSchemaSql =
+        """
+        ALTER TABLE runtime.run
+            ADD COLUMN IF NOT EXISTS package_schema_hash TEXT NOT NULL DEFAULT '';
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_run_tenant_created
+            ON runtime.run (tenant_id, created_at DESC);
+
+        ALTER TABLE runtime.task
+            ADD COLUMN IF NOT EXISTS operation_name TEXT NULL,
+            ADD COLUMN IF NOT EXISTS handler_name TEXT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_bkey
+            ON runtime.task (run_id, business_key, task_id)
+            WHERE business_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_bkey
+            ON runtime.task (business_key, task_id)
+            WHERE business_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_source_op
+            ON runtime.task (run_id, source_id, operation_name, task_id);
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_result_run_bkey
+            ON runtime.result (run_id, business_key, result_seq)
+            WHERE business_key IS NOT NULL;
+
+        ALTER TABLE runtime.invocation
+            ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS spider_version TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS package_content_hash TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS business_key TEXT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_invocation_tenant_created
+            ON runtime.invocation (tenant_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS runtime.idempotency_key (
+            tenant_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            request_body_sha256 TEXT NOT NULL,
+            status_code INTEGER NOT NULL DEFAULT 0,
+            response_json TEXT NULL,
+            completed BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (tenant_id, scope_key, idempotency_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime.control_operation (
+            operation_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            state SMALLINT NOT NULL,
+            expected_revision BIGINT NULL,
+            applied_revision BIGINT NULL,
+            summary TEXT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            completed_at TIMESTAMPTZ NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_control_operation_tenant
+            ON runtime.control_operation (tenant_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS events.run_event (
+            event_seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime.run(run_id),
+            tenant_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_run_event_run_seq
+            ON events.run_event (run_id, event_seq);
+
+        CREATE TABLE IF NOT EXISTS events.run_event_horizon (
+            run_id TEXT PRIMARY KEY REFERENCES runtime.run(run_id),
+            min_retained_seq BIGINT NOT NULL DEFAULT 1,
+            latest_seq BIGINT NOT NULL DEFAULT 0,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        ALTER TABLE events.subscription
+            ADD COLUMN IF NOT EXISTS secret_ref TEXT NULL,
+            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_tenant
+            ON events.subscription (tenant_id, enabled);
+
+        CREATE TABLE IF NOT EXISTS events.subscription_delivery (
+            delivery_id TEXT PRIMARY KEY,
+            subscription_id TEXT NOT NULL REFERENCES events.subscription(subscription_id),
+            tenant_id TEXT NOT NULL,
+            event_seq BIGINT NOT NULL,
+            event_type TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            status SMALLINT NOT NULL DEFAULT 0,
+            last_status_code INTEGER NULL,
+            last_error TEXT NULL,
+            next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            delivered_at TIMESTAMPTZ NULL
+        );
+
+        ALTER TABLE events.subscription_delivery
+            ADD COLUMN IF NOT EXISTS event_type TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS payload_json TEXT NOT NULL DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_delivery_sub_id
+            ON events.subscription_delivery (subscription_id, delivery_id);
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_delivery_pending
+            ON events.subscription_delivery (status, next_attempt_at)
+            WHERE status IN (0, 2);
+
+        ALTER TABLE runtime.plan
+            ADD COLUMN IF NOT EXISTS entry_operation_name TEXT NULL,
+            ADD COLUMN IF NOT EXISTS entry_input_json TEXT NULL;
+
+        ALTER TABLE cluster.worker
+            ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'all';
         """;
 }

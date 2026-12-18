@@ -68,6 +68,24 @@ public sealed class InMemorySchedulePlanStore : ISchedulePlanStore
     }
 
     /// <inheritdoc />
+    public ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ct.ThrowIfCancellationRequested();
+        ValidatePlan(plan);
+
+        lock (_lock)
+        {
+            if (!_plans.TryAdd(plan.PlanId, plan))
+            {
+                return ValueTask.FromResult<SchedulePlan?>(null);
+            }
+
+            return ValueTask.FromResult<SchedulePlan?>(plan);
+        }
+    }
+
+    /// <inheritdoc />
     public ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -78,6 +96,12 @@ public sealed class InMemorySchedulePlanStore : ISchedulePlanStore
         {
             if (_plans.TryGetValue(plan.PlanId, out var existing))
             {
+                if (existing.TenantId != plan.TenantId)
+                {
+                    throw new UnauthorizedAccessException(
+                        $"SchedulePlan '{plan.PlanId.Value}' belongs to a different tenant and cannot be reassigned.");
+                }
+
                 if (plan.Revision.Value < existing.Revision.Value)
                 {
                     throw new InvalidOperationException(
@@ -253,16 +277,17 @@ public sealed class InMemorySchedulePlanStore : ISchedulePlanStore
             var pkgVer = string.IsNullOrWhiteSpace(plan.PackageVersion) ? "1.0.0" : plan.PackageVersion;
             var pkgHash = string.IsNullOrWhiteSpace(plan.SpiderVersionHash) ? "plan-pinned" : plan.SpiderVersionHash;
 
+            var initialRunState = string.IsNullOrWhiteSpace(plan.EntryOperationName) ? RunState.Running : RunState.Created;
             var run = new RunRecord(
                 RunId: newRunId,
                 TenantId: plan.TenantId,
                 SolutionId: solutionId,
                 SpiderId: plan.SpiderId,
                 PackageVersion: new PackageVersionKey(pkgId, pkgVer, pkgHash),
-                State: RunState.Running,
+                State: initialRunState,
                 Revision: PolicyRevision.Zero,
                 CreatedAtUtc: nowUtc,
-                StartedAtUtc: nowUtc,
+                StartedAtUtc: initialRunState == RunState.Running ? nowUtc : null,
                 CompletedAtUtc: null,
                 IsContinuous: false);
 

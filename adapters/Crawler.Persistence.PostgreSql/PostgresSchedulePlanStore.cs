@@ -47,6 +47,83 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
         new PostgresMigrationRunner(_options, _dataSource).MigrateAsync(ct);
 
     /// <inheritdoc />
+    public async ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default)
+    {
+        ValidatePlan(plan);
+
+        var solutionId = plan.SolutionId is { IsValid: true } sol ? sol : new SolutionId("default");
+        var packageId = string.IsNullOrWhiteSpace(plan.PackageId) ? plan.SpiderId.Value : plan.PackageId.Trim();
+        var packageVersion = string.IsNullOrWhiteSpace(plan.PackageVersion) ? "1.0.0" : plan.PackageVersion.Trim();
+        var spiderHash = string.IsNullOrWhiteSpace(plan.SpiderVersionHash) ? "plan-pinned" : plan.SpiderVersionHash.Trim();
+        var excludedJson = SerializeExcludedDates(plan.ExcludedDates);
+        long? intervalMs = plan.Interval.HasValue ? (long)Math.Round(plan.Interval.Value.TotalMilliseconds) : null;
+        double? intervalSec = plan.Interval.HasValue ? plan.Interval.Value.TotalSeconds : null;
+
+        await using var conn = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var cmd = new NpgsqlCommand(
+            """
+            INSERT INTO runtime.plan (
+                plan_id, tenant_id, solution_id, spider_id,
+                spider_version_hash, package_id, package_version,
+                schedule_kind, cron_expression, interval_ms, interval_seconds,
+                time_zone_id, excluded_dates_json, enabled,
+                misfire_policy, overlap_policy, max_catchup_count,
+                revision, next_fire_at, next_fire_utc, last_fire_utc,
+                one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json, updated_at
+            ) VALUES (
+                @pid, @tid, @solId, @spId,
+                @spHash, @pkgId, @pkgVer,
+                @kind, @cron, @intMs, @intSec,
+                @tz, @excl::jsonb, @enabled,
+                @misfire, @overlap, @maxCatch,
+                @rev, @nextFire, @nextFire, @lastFire,
+                @oneShot, @activeRun, @entryOp, @entryInput, clock_timestamp()
+            )
+            ON CONFLICT (plan_id) DO NOTHING;
+            """,
+            conn);
+        cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("@pid", plan.PlanId.Value);
+        cmd.Parameters.AddWithValue("@tid", plan.TenantId.Value);
+        cmd.Parameters.AddWithValue("@solId", solutionId.Value);
+        cmd.Parameters.AddWithValue("@spId", plan.SpiderId.Value);
+        cmd.Parameters.AddWithValue("@spHash", spiderHash);
+        cmd.Parameters.AddWithValue("@pkgId", packageId);
+        cmd.Parameters.AddWithValue("@pkgVer", packageVersion);
+        cmd.Parameters.AddWithValue("@kind", (short)plan.ScheduleKind);
+        cmd.Parameters.Add(new NpgsqlParameter("@cron", NpgsqlDbType.Text) { Value = (object?)plan.CronExpression ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@intMs", NpgsqlDbType.Bigint) { Value = intervalMs.HasValue ? intervalMs.Value : DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@intSec", NpgsqlDbType.Double) { Value = intervalSec.HasValue ? intervalSec.Value : DBNull.Value });
+        cmd.Parameters.AddWithValue("@tz", plan.TimeZoneId);
+        cmd.Parameters.AddWithValue("@excl", excludedJson);
+        cmd.Parameters.AddWithValue("@enabled", plan.Enabled);
+        cmd.Parameters.AddWithValue("@misfire", (short)plan.MisfirePolicy);
+        cmd.Parameters.AddWithValue("@overlap", (short)plan.OverlapPolicy);
+        cmd.Parameters.AddWithValue("@maxCatch", plan.MaxCatchUpCount);
+        cmd.Parameters.AddWithValue("@rev", plan.Revision.Value);
+        cmd.Parameters.Add(new NpgsqlParameter("@nextFire", NpgsqlDbType.TimestampTz) { Value = plan.NextFireUtc.HasValue ? plan.NextFireUtc.Value : DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@lastFire", NpgsqlDbType.TimestampTz) { Value = plan.LastFireUtc.HasValue ? plan.LastFireUtc.Value : DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@oneShot", NpgsqlDbType.TimestampTz) { Value = plan.OneShotAtUtc.HasValue ? plan.OneShotAtUtc.Value : DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@activeRun", NpgsqlDbType.Text) { Value = plan.ActiveRunId is { IsValid: true } ar ? ar.Value : DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@entryOp", NpgsqlDbType.Text) { Value = (object?)plan.EntryOperationName ?? DBNull.Value });
+        cmd.Parameters.Add(new NpgsqlParameter("@entryInput", NpgsqlDbType.Text) { Value = (object?)plan.EntryInputJson ?? DBNull.Value });
+
+        var inserted = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (inserted == 0)
+        {
+            return null;
+        }
+
+        return plan with
+        {
+            SolutionId = solutionId,
+            PackageId = packageId,
+            PackageVersion = packageVersion,
+            SpiderVersionHash = spiderHash,
+        };
+    }
+
+    /// <inheritdoc />
     public async ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default)
     {
         ValidatePlan(plan);
@@ -63,7 +140,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
-            // Single concurrency-safe atomic upsert with monotonic revision guard (zero first-insert 23505 races, WP03-02c).
+            // Single concurrency-safe atomic upsert enforcing tenant immutability AND monotonic revision guard (WP09-02).
             string? effectiveActiveRunId;
             await using (var upsertCmd = new NpgsqlCommand(
                 """
@@ -74,7 +151,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                     time_zone_id, excluded_dates_json, enabled,
                     misfire_policy, overlap_policy, max_catchup_count,
                     revision, next_fire_at, next_fire_utc, last_fire_utc,
-                    one_shot_at_utc, active_run_id, updated_at
+                    one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json, updated_at
                 ) VALUES (
                     @pid, @tid, @solId, @spId,
                     @spHash, @pkgId, @pkgVer,
@@ -82,10 +159,9 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                     @tz, @excl::jsonb, @enabled,
                     @misfire, @overlap, @maxCatch,
                     @rev, @nextFire, @nextFire, @lastFire,
-                    @oneShot, @activeRun, clock_timestamp()
+                    @oneShot, @activeRun, @entryOp, @entryInput, clock_timestamp()
                 )
                 ON CONFLICT (plan_id) DO UPDATE SET
-                    tenant_id = EXCLUDED.tenant_id,
                     solution_id = EXCLUDED.solution_id,
                     spider_id = EXCLUDED.spider_id,
                     spider_version_hash = EXCLUDED.spider_version_hash,
@@ -107,8 +183,11 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                     last_fire_utc = EXCLUDED.last_fire_utc,
                     one_shot_at_utc = EXCLUDED.one_shot_at_utc,
                     active_run_id = COALESCE(EXCLUDED.active_run_id, runtime.plan.active_run_id),
+                    entry_operation_name = EXCLUDED.entry_operation_name,
+                    entry_input_json = EXCLUDED.entry_input_json,
                     updated_at = clock_timestamp()
-                WHERE runtime.plan.revision <= EXCLUDED.revision
+                WHERE runtime.plan.tenant_id = EXCLUDED.tenant_id
+                  AND runtime.plan.revision <= EXCLUDED.revision
                 RETURNING revision, active_run_id;
                 """,
                 conn,
@@ -137,19 +216,29 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                 upsertCmd.Parameters.Add(new NpgsqlParameter("@lastFire", NpgsqlDbType.TimestampTz) { Value = plan.LastFireUtc.HasValue ? plan.LastFireUtc.Value : DBNull.Value });
                 upsertCmd.Parameters.Add(new NpgsqlParameter("@oneShot", NpgsqlDbType.TimestampTz) { Value = plan.OneShotAtUtc.HasValue ? plan.OneShotAtUtc.Value : DBNull.Value });
                 upsertCmd.Parameters.Add(new NpgsqlParameter("@activeRun", NpgsqlDbType.Text) { Value = plan.ActiveRunId is { IsValid: true } ar ? ar.Value : DBNull.Value });
+                upsertCmd.Parameters.Add(new NpgsqlParameter("@entryOp", NpgsqlDbType.Text) { Value = (object?)plan.EntryOperationName ?? DBNull.Value });
+                upsertCmd.Parameters.Add(new NpgsqlParameter("@entryInput", NpgsqlDbType.Text) { Value = (object?)plan.EntryInputJson ?? DBNull.Value });
 
                 await using var reader = await upsertCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
                 if (!await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
                     await reader.DisposeAsync().ConfigureAwait(false);
                     long activeRev = -1;
-                    await using var revCmd = new NpgsqlCommand("SELECT revision FROM runtime.plan WHERE plan_id = @pid;", conn, tx);
+                    string? ownerTenant = null;
+                    await using var revCmd = new NpgsqlCommand("SELECT revision, tenant_id FROM runtime.plan WHERE plan_id = @pid;", conn, tx);
                     revCmd.CommandTimeout = _options.CommandTimeoutSeconds;
                     revCmd.Parameters.AddWithValue("@pid", plan.PlanId.Value);
-                    var scalar = await revCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-                    if (scalar is not null)
+                    await using var revReader = await revCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    if (await revReader.ReadAsync(ct).ConfigureAwait(false))
                     {
-                        activeRev = Convert.ToInt64(scalar, CultureInfo.InvariantCulture);
+                        activeRev = revReader.GetInt64(0);
+                        ownerTenant = revReader.GetString(1);
+                    }
+
+                    if (!string.IsNullOrEmpty(ownerTenant) && !string.Equals(ownerTenant, plan.TenantId.Value, StringComparison.Ordinal))
+                    {
+                        throw new UnauthorizedAccessException(
+                            $"SchedulePlan '{plan.PlanId.Value}' belongs to a different tenant and cannot be reassigned.");
                     }
 
                     throw new InvalidOperationException(
@@ -462,6 +551,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
             var pkgVer = string.IsNullOrWhiteSpace(plan.PackageVersion) ? "1.0.0" : plan.PackageVersion;
             var pkgHash = string.IsNullOrWhiteSpace(plan.SpiderVersionHash) ? "plan-pinned" : plan.SpiderVersionHash;
 
+            var initialRunState = string.IsNullOrWhiteSpace(plan.EntryOperationName) ? RunState.Running : RunState.Created;
             DateTimeOffset runCreatedAt;
             await using (var insertRunCmd = new NpgsqlCommand(
                 """
@@ -474,7 +564,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                     @runId, @tenantId, @solutionId, @spiderId,
                     @pkgId, @pkgVer, @pkgHash,
                     @idemKey, @state, NULL, 0, FALSE,
-                    clock_timestamp(), clock_timestamp(), NULL, clock_timestamp()
+                    clock_timestamp(), CASE WHEN @state = 1 THEN clock_timestamp() ELSE NULL END, NULL, clock_timestamp()
                 )
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING created_at;
@@ -491,7 +581,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                 insertRunCmd.Parameters.AddWithValue("@pkgVer", pkgVer);
                 insertRunCmd.Parameters.AddWithValue("@pkgHash", pkgHash);
                 insertRunCmd.Parameters.AddWithValue("@idemKey", runIdemKey);
-                insertRunCmd.Parameters.AddWithValue("@state", (short)RunState.Running);
+                insertRunCmd.Parameters.AddWithValue("@state", (short)initialRunState);
 
                 var createdObj = await insertRunCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
                 if (createdObj is null)
@@ -543,10 +633,10 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                 SolutionId: solutionId,
                 SpiderId: plan.SpiderId,
                 PackageVersion: new PackageVersionKey(pkgId, pkgVer, pkgHash),
-                State: RunState.Running,
+                State: initialRunState,
                 Revision: PolicyRevision.Zero,
                 CreatedAtUtc: runCreatedAt,
-                StartedAtUtc: runCreatedAt,
+                StartedAtUtc: initialRunState == RunState.Running ? runCreatedAt : null,
                 CompletedAtUtc: null,
                 IsContinuous: false);
 
@@ -730,6 +820,8 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
         DateTimeOffset? lastFire = reader.IsDBNull(19) ? null : reader.GetFieldValue<DateTimeOffset>(19);
         DateTimeOffset? oneShot = reader.IsDBNull(20) ? null : reader.GetFieldValue<DateTimeOffset>(20);
         RunId? activeRun = reader.IsDBNull(21) ? null : new RunId(reader.GetString(21));
+        var entryOp = reader.IsDBNull(22) ? null : reader.GetString(22);
+        var entryInput = reader.IsDBNull(23) ? null : reader.GetString(23);
 
         return new SchedulePlan(
             PlanId: planId,
@@ -752,7 +844,9 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
             LastFireUtc: lastFire,
             ActiveRunId: activeRun,
             ExcludedDates: DeserializeExcludedDates(excludedJson),
-            OneShotAtUtc: oneShot);
+            OneShotAtUtc: oneShot,
+            EntryOperationName: string.IsNullOrWhiteSpace(entryOp) ? null : entryOp,
+            EntryInputJson: string.IsNullOrWhiteSpace(entryInput) ? null : entryInput);
     }
 
     private static void ValidatePlan(SchedulePlan plan)
@@ -846,7 +940,7 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                time_zone_id, excluded_dates_json::text, enabled,
                misfire_policy, overlap_policy, max_catchup_count,
                revision, COALESCE(next_fire_utc, next_fire_at), last_fire_utc,
-               one_shot_at_utc, active_run_id
+               one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json
         FROM runtime.plan
         """;
 }

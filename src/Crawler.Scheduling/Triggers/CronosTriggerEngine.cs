@@ -71,7 +71,20 @@ public sealed class CronosTriggerEngine : ITriggerEngine
     public CronosTriggerEngineOptions Options => _options;
 
     /// <inheritdoc />
+    public async ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default)
+    {
+        var effective = PreparePlanForPersistence(plan);
+        return await _planStore.TryCreatePlanAsync(effective, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default)
+    {
+        var effective = PreparePlanForPersistence(plan);
+        return await _planStore.UpsertPlanAsync(effective, ct).ConfigureAwait(false);
+    }
+
+    private SchedulePlan PreparePlanForPersistence(SchedulePlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ValidatePlanSchedule(plan);
@@ -112,7 +125,7 @@ public sealed class CronosTriggerEngine : ITriggerEngine
             effective = effective with { NextFireUtc = effective.NextFireUtc.Value.ToUniversalTime() };
         }
 
-        return await _planStore.UpsertPlanAsync(effective, ct).ConfigureAwait(false);
+        return effective;
     }
 
     /// <inheritdoc />

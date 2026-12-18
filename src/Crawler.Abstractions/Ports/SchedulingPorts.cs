@@ -119,7 +119,9 @@ public sealed record SchedulePlan(
     DateTimeOffset? LastFireUtc = null,
     RunId? ActiveRunId = null,
     IReadOnlyList<DateOnly>? ExcludedDates = null,
-    DateTimeOffset? OneShotAtUtc = null);
+    DateTimeOffset? OneShotAtUtc = null,
+    string? EntryOperationName = null,
+    string? EntryInputJson = null);
 
 /// <summary>
 /// Durable idempotent record of a single fired trigger occurrence preventing duplicate scheduled Runs (P17).
@@ -181,7 +183,14 @@ public sealed record TriggerClaimResult(
 /// </summary>
 public interface ISchedulePlanStore
 {
-    /// <summary>Creates or updates a durable schedule plan enforcing monotonic <see cref="PolicyRevision"/> fencing.</summary>
+    /// <summary>
+    /// Atomically creates a brand-new durable schedule plan using insert-only semantics (WP09-02).
+    /// Returns the created <see cref="SchedulePlan"/> on success, or <see langword="null"/> if a plan with
+    /// <see cref="SchedulePlan.PlanId"/> already exists under ANY tenant (preventing cross-tenant hijack).
+    /// </summary>
+    ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default);
+
+    /// <summary>Creates or updates a durable schedule plan enforcing tenant immutability and monotonic <see cref="PolicyRevision"/> fencing.</summary>
     ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default);
 
     /// <summary>Retrieves a durable schedule plan by identifier, or <see langword="null"/> if absent.</summary>
@@ -275,7 +284,13 @@ public interface IDelayQueue
 /// </summary>
 public interface ITriggerEngine
 {
-    /// <summary>Creates or updates a durable schedule plan with revision fencing.</summary>
+    /// <summary>
+    /// Validates, computes initial next fire time, and atomically inserts a new durable schedule plan.
+    /// Returns <see langword="null"/> if <see cref="SchedulePlan.PlanId"/> already exists under ANY tenant (WP09-02).
+    /// </summary>
+    ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default);
+
+    /// <summary>Creates or updates a durable schedule plan with revision fencing and tenant immutability.</summary>
     ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default);
 
     /// <summary>Retrieves a schedule plan by identifier, or <see langword="null"/> if not found.</summary>

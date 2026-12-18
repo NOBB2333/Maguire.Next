@@ -51,7 +51,8 @@ public sealed record DevelopmentSession(
     int SequenceNumber,
     PackageVersionKey? ActiveDevVersion,
     IReadOnlyList<PackageVersionKey> InstalledDevVersions,
-    bool IsExpired);
+    bool IsExpired,
+    string TenantId = "default");
 
 /// <summary>
 /// Manages isolated development sessions (<c>dev.&lt;sessionId&gt;.&lt;seq&gt;</c>), per-session workspaces,
@@ -109,16 +110,20 @@ public sealed partial class DevelopmentSessionManager : IDisposable
         }
     }
 
+    internal SpiderPackageStagingInstaller Installer => _installer;
+
     /// <summary>
-    /// Creates a new isolated <see cref="DevelopmentSession"/> with its own workspace directory and TTL.
+    /// Creates a new isolated <see cref="DevelopmentSession"/> with its own workspace directory, immutable owner tenant, and TTL.
     /// </summary>
     public async ValueTask<DevelopmentSession> CreateSessionAsync(
         string developerId,
         TimeSpan? ttl = null,
         string? requestedSessionId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string tenantId = "default")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(developerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenantId);
 
         var effectiveTtl = ttl ?? _options.DefaultTtl;
         if (effectiveTtl <= TimeSpan.Zero)
@@ -161,7 +166,8 @@ public sealed partial class DevelopmentSessionManager : IDisposable
                 developerId.Trim(),
                 workspaceDir,
                 now,
-                now.Add(effectiveTtl));
+                now.Add(effectiveTtl),
+                tenantId.Trim());
             _sessions[sessionId] = session;
 
             return session.ToSnapshot(now);
@@ -561,18 +567,42 @@ public sealed partial class DevelopmentSessionManager : IDisposable
         return session;
     }
 
+    /// <summary>
+    /// Closes and unloads ALL active development sessions (used during graceful host shutdown, WP09-14).
+    /// </summary>
+    public async ValueTask CloseAllSessionsAsync(CancellationToken ct = default)
+    {
+        string[] ids;
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ids = [.. _sessions.Keys];
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        foreach (var id in ids)
+        {
+            await CloseSessionAsync(id, ct).ConfigureAwait(false);
+        }
+    }
+
     private sealed class MutableDevSession(
         string sessionId,
         string developerId,
         string workspaceDirectory,
         DateTimeOffset createdAtUtc,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc,
+        string tenantId)
     {
         public string SessionId { get; } = sessionId;
         public string DeveloperId { get; } = developerId;
         public string WorkspaceDirectory { get; } = workspaceDirectory;
         public DateTimeOffset CreatedAtUtc { get; } = createdAtUtc;
         public DateTimeOffset ExpiresAtUtc { get; } = expiresAtUtc;
+        public string TenantId { get; } = tenantId;
         public int SequenceNumber { get; set; }
         public PackageVersionKey? ActiveVersion { get; set; }
         public Dictionary<PackageVersionKey, string> InstalledArtifacts { get; } = new();
@@ -586,6 +616,7 @@ public sealed partial class DevelopmentSessionManager : IDisposable
             SequenceNumber,
             ActiveVersion,
             InstalledArtifacts.Keys.ToArray(),
-            ExpiresAtUtc <= now);
+            ExpiresAtUtc <= now,
+            TenantId);
     }
 }

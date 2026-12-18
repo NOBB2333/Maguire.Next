@@ -14,6 +14,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the additive V002 scheduling, quota authority, and trigger occurrence migration.</summary>
     public const string SchedulingSchemaVersion = "V002_SchedulingQuotaAndTriggers";
 
+    /// <summary>Gets the identifier of the additive V003 open control plane, idempotency, run events, and subscription delivery migration.</summary>
+    public const string ControlPlaneSchemaVersion = "V003_OpenControlPlane";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -115,6 +118,24 @@ public sealed class SqliteMigrationRunner
 
                     applied.Add(SchedulingSchemaVersion);
                 }
+
+                var v003Applied = await IsMigrationAppliedAsync(conn, tx, ControlPlaneSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v003Applied)
+                {
+                    await ApplyV003ControlPlaneMigrationAsync(conn, tx, token).ConfigureAwait(false);
+
+                    await using var insertV003 = conn.CreateCommand();
+                    insertV003.Transaction = tx;
+                    insertV003.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV003.Parameters.AddWithValue("@v", ControlPlaneSchemaVersion);
+                    insertV003.Parameters.AddWithValue("@d", "Additive V003 open control plane: idempotency, control operations, run events/horizon, subscriptions/deliveries, and task/invocation query indexes");
+                    insertV003.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV003.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(ControlPlaneSchemaVersion);
+                }
             },
             ct).ConfigureAwait(false);
 
@@ -145,6 +166,75 @@ public sealed class SqliteMigrationRunner
         cmd.Transaction = tx;
         cmd.CommandText = sql;
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask ApplyV003ControlPlaneMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        await EnsureColumnExistsAsync(conn, tx, "runtime_run", "package_schema_hash", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_task", "operation_name", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_task", "handler_name", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_invocation", "tenant_id", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_invocation", "spider_version", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_invocation", "package_content_hash", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_invocation", "business_key", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "cluster_worker", "role", "TEXT NOT NULL DEFAULT 'all'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_plan", "entry_operation_name", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_plan", "entry_input_json", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+
+        await ExecuteSqlAsync(conn, tx, V003ControlPlaneTablesAndIndexesSql, ct).ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "events_subscription_delivery", "event_type", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "events_subscription_delivery", "payload_json", "TEXT NOT NULL DEFAULT '{}'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "events_subscription_delivery", "next_attempt_at_utc", "INTEGER NOT NULL DEFAULT 0", ct)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask EnsureColumnExistsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string tableName,
+        string columnName,
+        string columnDefinition,
+        CancellationToken ct)
+    {
+        var exists = false;
+        await using (var pragmaCmd = conn.CreateCommand())
+        {
+            pragmaCmd.Transaction = tx;
+            pragmaCmd.CommandText = $"PRAGMA table_info({tableName});";
+            await using var reader = await pragmaCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+        }
+
+        if (!exists)
+        {
+            await ExecuteSqlAsync(
+                conn,
+                tx,
+                $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefinition};",
+                ct).ConfigureAwait(false);
+        }
     }
 
     private const string V001InitialSchemaSql =
@@ -491,5 +581,115 @@ public sealed class SqliteMigrationRunner
 
         CREATE INDEX IF NOT EXISTS idx_runtime_trigger_occurrence_plan_seq
             ON runtime_trigger_occurrence (plan_id, occurrence_seq);
+        """;
+
+    private const string V003ControlPlaneTablesAndIndexesSql =
+        """
+        CREATE INDEX IF NOT EXISTS ix_runtime_run_tenant_created
+            ON runtime_run (tenant_id, created_at_utc DESC);
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_bkey
+            ON runtime_task (run_id, business_key, task_id)
+            WHERE business_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_bkey
+            ON runtime_task (business_key, task_id)
+            WHERE business_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_task_run_source_op
+            ON runtime_task (run_id, source_id, operation_name, task_id);
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_result_run_bkey
+            ON runtime_result (run_id, business_key, result_seq)
+            WHERE business_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_invocation_tenant_created
+            ON runtime_invocation (tenant_id, created_at_utc DESC);
+
+        CREATE TABLE IF NOT EXISTS runtime_idempotency_key (
+            tenant_id TEXT NOT NULL,
+            scope_key TEXT NOT NULL,
+            idempotency_key TEXT NOT NULL,
+            request_body_sha256 TEXT NOT NULL,
+            status_code INTEGER NOT NULL DEFAULT 0,
+            response_json TEXT NULL,
+            completed INTEGER NOT NULL DEFAULT 0,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, scope_key, idempotency_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS runtime_control_operation (
+            operation_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            state INTEGER NOT NULL,
+            expected_revision INTEGER NULL,
+            applied_revision INTEGER NULL,
+            summary TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            completed_at_utc INTEGER NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_control_operation_tenant
+            ON runtime_control_operation (tenant_id, created_at_utc DESC);
+
+        CREATE TABLE IF NOT EXISTS events_run_event (
+            event_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            tenant_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            occurred_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_run_event_run_seq
+            ON events_run_event (run_id, event_seq);
+
+        CREATE TABLE IF NOT EXISTS events_run_event_horizon (
+            run_id TEXT PRIMARY KEY REFERENCES runtime_run(run_id),
+            min_retained_seq INTEGER NOT NULL DEFAULT 1,
+            latest_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS events_subscription (
+            subscription_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            target_kind INTEGER NOT NULL,
+            endpoint_ref TEXT NOT NULL,
+            filter_json TEXT NOT NULL,
+            secret_ref TEXT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_tenant
+            ON events_subscription (tenant_id, enabled);
+
+        CREATE TABLE IF NOT EXISTS events_subscription_delivery (
+            delivery_id TEXT PRIMARY KEY,
+            subscription_id TEXT NOT NULL REFERENCES events_subscription(subscription_id),
+            tenant_id TEXT NOT NULL,
+            event_seq INTEGER NOT NULL,
+            event_type TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            status INTEGER NOT NULL DEFAULT 0,
+            last_status_code INTEGER NULL,
+            last_error TEXT NULL,
+            next_attempt_at_utc INTEGER NOT NULL DEFAULT 0,
+            created_at_utc INTEGER NOT NULL,
+            delivered_at_utc INTEGER NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_delivery_sub_id
+            ON events_subscription_delivery (subscription_id, delivery_id);
+
+        CREATE INDEX IF NOT EXISTS ix_events_subscription_delivery_pending
+            ON events_subscription_delivery (status, next_attempt_at_utc);
         """;
 }

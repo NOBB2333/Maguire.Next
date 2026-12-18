@@ -76,6 +76,10 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public PostgresSchedulePlanStore CreateSchedulePlanStore() =>
         new(_options, _dataSource);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresControlPlaneStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresControlPlaneStore CreateControlPlaneStore() =>
+        new(_options, _dataSource);
+
     /// <summary>Runs advisory-lock guarded PostgreSQL schema migrations using this store's connection pool.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new PostgresMigrationRunner(_options, _dataSource).MigrateAsync(ct);
@@ -2520,6 +2524,8 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                 parent_task_id BIGINT NULL,
                 child_ordinal BIGINT NULL,
                 business_key TEXT NULL,
+                operation_name TEXT NULL,
+                handler_name TEXT NULL,
                 spec_json BYTEA NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL
             ) ON COMMIT DROP;
@@ -2555,7 +2561,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
             COPY pg_temp.staging_submit_tasks (
                 task_id, run_id, partition_id, source_id, task_kind, state,
                 priority_bucket, available_at, deadline_at, max_attempts,
-                parent_task_id, child_ordinal, business_key, spec_json, created_at
+                parent_task_id, child_ordinal, business_key, operation_name, handler_name, spec_json, created_at
             ) FROM STDIN (FORMAT BINARY)
             """,
             ct).ConfigureAwait(false))
@@ -2614,6 +2620,24 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                     await taskWriter.WriteNullAsync(ct).ConfigureAwait(false);
                 }
 
+                if (row.Spec.OperationId is not null)
+                {
+                    await taskWriter.WriteAsync(row.Spec.OperationId, NpgsqlDbType.Text, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await taskWriter.WriteNullAsync(ct).ConfigureAwait(false);
+                }
+
+                if (row.Spec.HandlerId is not null)
+                {
+                    await taskWriter.WriteAsync(row.Spec.HandlerId, NpgsqlDbType.Text, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await taskWriter.WriteNullAsync(ct).ConfigureAwait(false);
+                }
+
                 await taskWriter.WriteAsync(specBytes, NpgsqlDbType.Bytea, ct).ConfigureAwait(false);
                 await taskWriter.WriteAsync(nowUtcDateTime, NpgsqlDbType.TimestampTz, ct).ConfigureAwait(false);
             }
@@ -2662,14 +2686,14 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                 priority_bucket, available_at, deadline_at,
                 lease_owner, lease_epoch, lease_until,
                 attempt_count, max_attempts, parent_task_id, child_ordinal,
-                business_key, spec_json, created_at, updated_at
+                business_key, operation_name, handler_name, spec_json, created_at, updated_at
             )
             SELECT
                 task_id, run_id, partition_id, source_id, task_kind, state,
                 priority_bucket, available_at, deadline_at,
                 NULL, 0, NULL,
                 0, max_attempts, parent_task_id, child_ordinal,
-                business_key, spec_json, created_at, created_at
+                business_key, operation_name, handler_name, spec_json, created_at, created_at
             FROM pg_temp.staging_submit_tasks;
 
             INSERT INTO frontier.key_index (
@@ -2717,13 +2741,13 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                     priority_bucket, available_at, deadline_at,
                     lease_owner, lease_epoch, lease_until,
                     attempt_count, max_attempts, parent_task_id, child_ordinal,
-                    business_key, spec_json, created_at, updated_at
+                    business_key, operation_name, handler_name, spec_json, created_at, updated_at
                 ) VALUES (
                     @taskId, @runId, @partId, @sourceId, @kind, @state,
                     @priority, @avail, @deadline,
                     NULL, 0, NULL,
                     0, @maxAttempts, @parentId, @childOrd,
-                    @bkey, @specJson, @now, @now
+                    @bkey, @opName, @handlerName, @specJson, @now, @now
                 );
                 """);
             cmd.Parameters.AddWithValue("@taskId", row.TaskId.Value);
@@ -2750,6 +2774,14 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
             cmd.Parameters.Add(new NpgsqlParameter("@bkey", NpgsqlDbType.Text)
             {
                 Value = row.Spec.BusinessKey is not null ? row.Spec.BusinessKey : DBNull.Value,
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("@opName", NpgsqlDbType.Text)
+            {
+                Value = row.Spec.OperationId is not null ? row.Spec.OperationId : DBNull.Value,
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("@handlerName", NpgsqlDbType.Text)
+            {
+                Value = row.Spec.HandlerId is not null ? row.Spec.HandlerId : DBNull.Value,
             });
             cmd.Parameters.AddWithValue("@specJson", specBytes);
             cmd.Parameters.AddWithValue("@now", dbNowUtc);

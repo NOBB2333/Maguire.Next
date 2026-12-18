@@ -59,6 +59,10 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public SqliteSchedulePlanStore CreateSchedulePlanStore() =>
         new(_context, ownsContext: false, _timeProvider);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteControlPlaneStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteControlPlaneStore CreateControlPlaneStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
     /// <summary>Applies SQLite WAL PRAGMAs and idempotent schema migrations using this store's serialized write gate.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new SqliteMigrationRunner(_context).MigrateAsync(ct);
@@ -2254,13 +2258,13 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                 priority_bucket, available_at_utc, deadline_utc,
                 lease_owner, lease_epoch, lease_until_utc,
                 attempt_count, max_attempts, parent_task_id, child_ordinal,
-                business_key, spec_json, created_at_utc, updated_at_utc
+                business_key, operation_name, handler_name, spec_json, created_at_utc, updated_at_utc
             ) VALUES (
                 @taskId, @runId, @partId, @sourceId, @kind, @state,
                 @priority, @avail, @deadline,
                 NULL, 0, NULL,
                 0, @maxAttempts, @parentId, @childOrd,
-                @bkey, @specJson, @now, @now
+                @bkey, @opName, @handlerName, @specJson, @now, @now
             );
             """;
         cmd.Parameters.AddWithValue("@taskId", taskId.Value);
@@ -2276,6 +2280,8 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
         cmd.Parameters.AddWithValue("@parentId", parentTaskId is { IsValid: true } pid ? pid.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("@childOrd", childOrdinal.HasValue ? childOrdinal.Value : DBNull.Value);
         cmd.Parameters.AddWithValue("@bkey", spec.BusinessKey is not null ? spec.BusinessKey : DBNull.Value);
+        cmd.Parameters.AddWithValue("@opName", spec.OperationId is not null ? spec.OperationId : DBNull.Value);
+        cmd.Parameters.AddWithValue("@handlerName", spec.HandlerId is not null ? spec.HandlerId : DBNull.Value);
         cmd.Parameters.AddWithValue("@specJson", specBytes);
         cmd.Parameters.AddWithValue("@now", nowTicks);
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);

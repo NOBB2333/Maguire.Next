@@ -182,6 +182,33 @@ public sealed class SpiderPackageStagingInstaller : IDisposable
     }
 
     /// <summary>
+    /// Validates and stages a directory or <c>.spider</c> ZIP archive into <paramref name="destinationStagingDir"/>
+    /// applying full ZipSlip, symlink, entry-count, forbidden-extension, and streaming zip-bomb limits (WP09-03).
+    /// </summary>
+    internal ValueTask<(int FileCount, long TotalBytes)> StageValidatedSourceAsync(
+        string sourcePath,
+        string destinationStagingDir,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationStagingDir);
+
+        var fullSource = Path.GetFullPath(sourcePath);
+        if (Directory.Exists(fullSource))
+        {
+            return StageDirectoryAsync(fullSource, destinationStagingDir, ct);
+        }
+
+        if (File.Exists(fullSource))
+        {
+            ValidateSourceFileName(fullSource);
+            return StageArchiveAsync(fullSource, destinationStagingDir, ct);
+        }
+
+        throw new FileNotFoundException($"Spider package source '{fullSource}' does not exist.", fullSource);
+    }
+
+    /// <summary>
     /// Disposes synchronization resources held by this installer.
     /// </summary>
     public void Dispose() => _publishLock.Dispose();
@@ -240,6 +267,11 @@ public sealed class SpiderPackageStagingInstaller : IDisposable
         string stagingDir,
         CancellationToken ct)
     {
+        if ((File.GetAttributes(sourceDir) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidDataException($"Rejected symbolic link / reparse point package directory '{Path.GetFileName(sourceDir)}'.");
+        }
+
         var files = SpiderPackageHasher.CollectCanonicalFiles(sourceDir);
         if (files.Count == 0)
         {
@@ -324,6 +356,11 @@ public sealed class SpiderPackageStagingInstaller : IDisposable
         string stagingDir,
         CancellationToken ct)
     {
+        if ((File.GetAttributes(archivePath) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidDataException($"Rejected symbolic link / reparse point archive '{Path.GetFileName(archivePath)}'.");
+        }
+
         await using var fileStream = new FileStream(
             archivePath,
             FileMode.Open,

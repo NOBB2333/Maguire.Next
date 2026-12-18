@@ -1,0 +1,260 @@
+syntax = "proto3";
+
+package crawler.v1;
+
+option csharp_namespace = "Crawler.Hosting.Grpc.V1";
+
+// Open Control Plane gRPC service sharing the single authoritative Runtime Coordinator (TECHNICAL-SPEC.md §13.1).
+service CrawlerControlService {
+  rpc GetCapabilities (GetCapabilitiesRequest) returns (GetCapabilitiesResponse);
+  rpc ListSpiders (ListSpidersRequest) returns (ListSpidersResponse);
+  rpc InvokeOperation (InvokeOperationGrpcRequest) returns (InvokeOperationGrpcResponse);
+  rpc GetInvocation (GetInvocationGrpcRequest) returns (InvokeOperationGrpcResponse);
+  rpc CreateRun (CreateRunGrpcRequest) returns (RunGrpcView);
+  rpc SubmitTasks (SubmitTasksGrpcRequest) returns (SubmitTasksGrpcResponse);
+  rpc GetRunProgress (RunIdGrpcRequest) returns (RunProgressGrpcResponse);
+  rpc PauseRun (PauseRunGrpcRequest) returns (ControlOperationGrpcResponse);
+  rpc ResumeRun (RevisionRunGrpcRequest) returns (ControlOperationGrpcResponse);
+  rpc CancelRun (RevisionRunGrpcRequest) returns (ControlOperationGrpcResponse);
+  rpc GetTaskAttempts (TaskIdGrpcRequest) returns (TaskAttemptsGrpcResponse);
+  rpc ReplayTask (ReplayTaskGrpcRequest) returns (ReplayTaskGrpcResponse);
+  rpc WatchRunEvents (WatchRunEventsGrpcRequest) returns (stream RunEventGrpcMessage);
+}
+
+message GetCapabilitiesRequest {}
+
+message GetCapabilitiesResponse {
+  string api_version = 1;
+  string role = 2;
+  string worker_id = 3;
+  string storage_provider = 4;
+  string sdk_version = 5;
+  int32 max_sync_wait_timeout_ms = 6;
+  int32 inline_result_max_bytes = 7;
+  repeated string features = 8;
+}
+
+message ListSpidersRequest {}
+
+message OperationGrpcInfo {
+  string operation_id = 1;
+  string input_type = 2;
+  string output_type = 3;
+  int32 schema_version = 4;
+  bool is_public = 5;
+  string idempotency = 6;
+}
+
+message SpiderGrpcSummary {
+  string spider_id = 1;
+  string package_id = 2;
+  string active_version = 3;
+  string active_content_hash = 4;
+  string state = 5;
+  repeated OperationGrpcInfo operations = 6;
+}
+
+message ListSpidersResponse {
+  repeated SpiderGrpcSummary items = 1;
+}
+
+message InvokeOperationGrpcRequest {
+  string spider_id = 1;
+  string operation_name = 2;
+  string input_json = 3;
+  string business_key = 4;
+  string source_id = 5;
+  optional int32 wait_timeout_ms = 6;
+  int32 max_attempts = 7;
+  string version = 8;
+  string idempotency_key = 9;
+}
+
+message GetInvocationGrpcRequest {
+  string invocation_id = 1;
+}
+
+message InvokeOperationGrpcResponse {
+  string invocation_id = 1;
+  string run_id = 2;
+  string task_id = 3;
+  string tenant_id = 4;
+  string spider_id = 5;
+  string spider_version = 6;
+  string operation_name = 7;
+  string business_key = 8;
+  string run_state = 9;
+  string task_state = 10;
+  bool completed = 11;
+  int32 http_status_code = 12;
+  string result_json = 13;
+  string result_ref_url = 14;
+  bool inline_truncated = 15;
+  string error_category = 16;
+  string error_summary = 17;
+  int32 attempt_count = 18;
+  string created_at_utc = 19;
+  string completed_at_utc = 20;
+  string result_ref_id = 21;
+  string result_ref_schema = 22;
+  int32 result_ref_bytes = 23;
+  string result_ref_sha256 = 24;
+}
+
+message TaskItemGrpcInput {
+  string task_kind = 1;
+  string operation_name = 2;
+  string handler_name = 3;
+  string input_json = 4;
+  string url = 5;
+  string method = 6;
+  string business_key = 7;
+  string source_id = 8;
+  int32 max_attempts = 9;
+  string priority = 10;
+  string dedup_policy = 11;
+}
+
+message CreateRunGrpcRequest {
+  string spider_id = 1;
+  string version = 2;
+  string solution_id = 3;
+  bool is_continuous = 4;
+  bool seal = 5;
+  string idempotency_key = 6;
+  repeated TaskItemGrpcInput initial_tasks = 7;
+  string producer_id = 8;
+}
+
+message RunGrpcView {
+  string run_id = 1;
+  string tenant_id = 2;
+  string solution_id = 3;
+  string spider_id = 4;
+  string spider_version = 5;
+  string package_content_hash = 6;
+  string state = 7;
+  int64 revision = 8;
+  bool is_continuous = 9;
+  string created_at_utc = 10;
+}
+
+message SubmitTasksGrpcRequest {
+  string run_id = 1;
+  repeated TaskItemGrpcInput tasks = 2;
+  bool seal = 3;
+  string producer_id = 4;
+  string idempotency_key = 5;
+}
+
+message TaskSubmissionAckGrpc {
+  string task_id = 1;
+  string status = 2;
+  bool accepted = 3;
+  bool is_duplicate = 4;
+  string rejection_reason = 5;
+}
+
+message SubmitTasksGrpcResponse {
+  string run_id = 1;
+  int32 accepted_count = 2;
+  int32 duplicate_count = 3;
+  int32 rejected_count = 4;
+  bool producer_sealed = 5;
+  repeated TaskSubmissionAckGrpc items = 6;
+}
+
+message RunIdGrpcRequest {
+  string run_id = 1;
+}
+
+message RunProgressGrpcResponse {
+  string run_id = 1;
+  string state = 2;
+  int64 revision = 3;
+  int64 discovered = 4;
+  int64 admitted = 5;
+  int64 duplicate = 6;
+  int64 ready = 7;
+  int64 leased = 8;
+  int64 active = 9;
+  int64 retry_wait = 10;
+  int64 succeeded = 11;
+  int64 dead = 12;
+  int64 cancelled = 13;
+  bool all_producers_sealed = 14;
+}
+
+message PauseRunGrpcRequest {
+  string run_id = 1;
+  string mode = 2;
+  int64 expected_revision = 3;
+  bool has_expected_revision = 4;
+}
+
+message RevisionRunGrpcRequest {
+  string run_id = 1;
+  int64 expected_revision = 2;
+  bool has_expected_revision = 3;
+}
+
+message ControlOperationGrpcResponse {
+  string operation_id = 1;
+  string tenant_id = 2;
+  string kind = 3;
+  string target_id = 4;
+  string state = 5;
+  int64 applied_revision = 6;
+  string summary = 7;
+}
+
+message TaskIdGrpcRequest {
+  string task_id = 1;
+}
+
+message TaskAttemptGrpcView {
+  string task_id = 1;
+  int64 lease_epoch = 2;
+  string run_id = 3;
+  string worker_id = 4;
+  string resulting_state = 5;
+  string error_category = 6;
+  string error_summary = 7;
+  string started_at_utc = 8;
+  string completed_at_utc = 9;
+}
+
+message TaskAttemptsGrpcResponse {
+  string task_id = 1;
+  repeated TaskAttemptGrpcView items = 2;
+}
+
+message ReplayTaskGrpcRequest {
+  string task_id = 1;
+  int32 additional_attempts = 2;
+  string audit_reason = 3;
+}
+
+message ReplayTaskGrpcResponse {
+  string task_id = 1;
+  bool replayed = 2;
+  string resulting_state = 3;
+  int32 new_max_attempts = 4;
+  string rejection_reason = 5;
+}
+
+message WatchRunEventsGrpcRequest {
+  string run_id = 1;
+  int64 after_event_seq = 2;
+  bool stop_when_terminal = 3;
+}
+
+message RunEventGrpcMessage {
+  int64 event_seq = 1;
+  string run_id = 2;
+  string event_type = 3;
+  string payload_json = 4;
+  string occurred_at_utc = 5;
+  bool is_snapshot = 6;
+  bool resync_required = 7;
+}

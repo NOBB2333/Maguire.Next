@@ -35,6 +35,7 @@ public static class CliJsonOutput
     {
         ArgumentNullException.ThrowIfNull(output);
         output.WriteLine(JsonSerializer.Serialize(payload, JsonOptions));
+        output.Flush();
         return exitCode;
     }
 
@@ -69,6 +70,7 @@ public static class CliJsonOutput
             Message: safeMessage,
             Details: safeDetails);
         output.WriteLine(JsonSerializer.Serialize(envelope, JsonOptions));
+        output.Flush();
         return exitCode;
     }
 

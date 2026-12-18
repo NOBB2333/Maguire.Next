@@ -46,6 +46,88 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
         new SqliteMigrationRunner(_context).MigrateAsync(ct);
 
     /// <inheritdoc />
+    public async ValueTask<SchedulePlan?> TryCreatePlanAsync(SchedulePlan plan, CancellationToken ct = default)
+    {
+        ValidatePlan(plan);
+
+        var solutionId = plan.SolutionId is { IsValid: true } sol ? sol : new SolutionId("default");
+        var packageId = string.IsNullOrWhiteSpace(plan.PackageId) ? plan.SpiderId.Value : plan.PackageId.Trim();
+        var packageVersion = string.IsNullOrWhiteSpace(plan.PackageVersion) ? "1.0.0" : plan.PackageVersion.Trim();
+        var spiderHash = string.IsNullOrWhiteSpace(plan.SpiderVersionHash) ? "plan-pinned" : plan.SpiderVersionHash.Trim();
+        var excludedJson = SerializeExcludedDates(plan.ExcludedDates);
+        long? intervalTicks = plan.Interval.HasValue ? plan.Interval.Value.Ticks : null;
+        double? intervalSec = plan.Interval.HasValue ? plan.Interval.Value.TotalSeconds : null;
+
+        return await _context.ExecuteWriteAsync(
+            async (conn, tx, token) =>
+            {
+                var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
+                await using var insertCmd = conn.CreateCommand();
+                insertCmd.Transaction = tx;
+                insertCmd.CommandText =
+                    """
+                    INSERT OR IGNORE INTO runtime_plan (
+                        plan_id, tenant_id, solution_id, spider_id,
+                        spider_version_hash, package_id, package_version,
+                        schedule_kind, cron_expression, interval_ticks, interval_seconds,
+                        time_zone_id, excluded_dates_json, enabled,
+                        misfire_policy, overlap_policy, max_catchup_count,
+                        revision, next_fire_at_utc, next_fire_utc, last_fire_utc,
+                        one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json, updated_at_utc
+                    ) VALUES (
+                        @pid, @tid, @solId, @spId,
+                        @spHash, @pkgId, @pkgVer,
+                        @kind, @cron, @intTicks, @intSec,
+                        @tz, @excl, @enabled,
+                        @misfire, @overlap, @maxCatch,
+                        @rev, @nextFire, @nextFire, @lastFire,
+                        @oneShot, @activeRun, @entryOp, @entryInput, @now
+                    );
+                    """;
+                insertCmd.Parameters.AddWithValue("@pid", plan.PlanId.Value);
+                insertCmd.Parameters.AddWithValue("@tid", plan.TenantId.Value);
+                insertCmd.Parameters.AddWithValue("@solId", solutionId.Value);
+                insertCmd.Parameters.AddWithValue("@spId", plan.SpiderId.Value);
+                insertCmd.Parameters.AddWithValue("@spHash", spiderHash);
+                insertCmd.Parameters.AddWithValue("@pkgId", packageId);
+                insertCmd.Parameters.AddWithValue("@pkgVer", packageVersion);
+                insertCmd.Parameters.AddWithValue("@kind", (int)plan.ScheduleKind);
+                insertCmd.Parameters.AddWithValue("@cron", (object?)plan.CronExpression ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@intTicks", intervalTicks.HasValue ? intervalTicks.Value : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@intSec", intervalSec.HasValue ? intervalSec.Value : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@tz", plan.TimeZoneId);
+                insertCmd.Parameters.AddWithValue("@excl", excludedJson);
+                insertCmd.Parameters.AddWithValue("@enabled", plan.Enabled ? 1 : 0);
+                insertCmd.Parameters.AddWithValue("@misfire", (int)plan.MisfirePolicy);
+                insertCmd.Parameters.AddWithValue("@overlap", (int)plan.OverlapPolicy);
+                insertCmd.Parameters.AddWithValue("@maxCatch", plan.MaxCatchUpCount);
+                insertCmd.Parameters.AddWithValue("@rev", plan.Revision.Value);
+                insertCmd.Parameters.AddWithValue("@nextFire", plan.NextFireUtc.HasValue ? plan.NextFireUtc.Value.UtcTicks : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@lastFire", plan.LastFireUtc.HasValue ? plan.LastFireUtc.Value.UtcTicks : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@oneShot", plan.OneShotAtUtc.HasValue ? plan.OneShotAtUtc.Value.UtcTicks : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@activeRun", plan.ActiveRunId is { IsValid: true } ar ? ar.Value : DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@entryOp", (object?)plan.EntryOperationName ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@entryInput", (object?)plan.EntryInputJson ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("@now", nowTicks);
+
+                var inserted = await insertCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                if (inserted == 0)
+                {
+                    return (SchedulePlan?)null;
+                }
+
+                return plan with
+                {
+                    SolutionId = solutionId,
+                    PackageId = packageId,
+                    PackageVersion = packageVersion,
+                    SpiderVersionHash = spiderHash,
+                };
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async ValueTask<SchedulePlan> UpsertPlanAsync(SchedulePlan plan, CancellationToken ct = default)
     {
         ValidatePlan(plan);
@@ -63,18 +145,27 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
             {
                 long? existingRevision = null;
                 string? existingActiveRunId = null;
+                string? existingTenantId = null;
 
                 await using (var checkCmd = conn.CreateCommand())
                 {
                     checkCmd.Transaction = tx;
-                    checkCmd.CommandText = "SELECT revision, active_run_id FROM runtime_plan WHERE plan_id = @pid;";
+                    checkCmd.CommandText = "SELECT revision, active_run_id, tenant_id FROM runtime_plan WHERE plan_id = @pid;";
                     checkCmd.Parameters.AddWithValue("@pid", plan.PlanId.Value);
                     await using var reader = await checkCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                     if (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         existingRevision = reader.GetInt64(0);
                         existingActiveRunId = reader.IsDBNull(1) ? null : reader.GetString(1);
+                        existingTenantId = reader.GetString(2);
                     }
+                }
+
+                if (!string.IsNullOrEmpty(existingTenantId) &&
+                    !string.Equals(existingTenantId, plan.TenantId.Value, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException(
+                        $"SchedulePlan '{plan.PlanId.Value}' belongs to a different tenant and cannot be reassigned.");
                 }
 
                 if (existingRevision.HasValue && plan.Revision.Value < existingRevision.Value)
@@ -102,7 +193,7 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                             time_zone_id, excluded_dates_json, enabled,
                             misfire_policy, overlap_policy, max_catchup_count,
                             revision, next_fire_at_utc, next_fire_utc, last_fire_utc,
-                            one_shot_at_utc, active_run_id, updated_at_utc
+                            one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json, updated_at_utc
                         ) VALUES (
                             @pid, @tid, @solId, @spId,
                             @spHash, @pkgId, @pkgVer,
@@ -110,10 +201,9 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                             @tz, @excl, @enabled,
                             @misfire, @overlap, @maxCatch,
                             @rev, @nextFire, @nextFire, @lastFire,
-                            @oneShot, @activeRun, @now
+                            @oneShot, @activeRun, @entryOp, @entryInput, @now
                         )
                         ON CONFLICT (plan_id) DO UPDATE SET
-                            tenant_id = excluded.tenant_id,
                             solution_id = excluded.solution_id,
                             spider_id = excluded.spider_id,
                             spider_version_hash = excluded.spider_version_hash,
@@ -135,6 +225,8 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                             last_fire_utc = excluded.last_fire_utc,
                             one_shot_at_utc = excluded.one_shot_at_utc,
                             active_run_id = excluded.active_run_id,
+                            entry_operation_name = excluded.entry_operation_name,
+                            entry_input_json = excluded.entry_input_json,
                             updated_at_utc = excluded.updated_at_utc;
                         """;
                     upsertCmd.Parameters.AddWithValue("@pid", plan.PlanId.Value);
@@ -159,6 +251,8 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                     upsertCmd.Parameters.AddWithValue("@lastFire", plan.LastFireUtc.HasValue ? plan.LastFireUtc.Value.UtcTicks : DBNull.Value);
                     upsertCmd.Parameters.AddWithValue("@oneShot", plan.OneShotAtUtc.HasValue ? plan.OneShotAtUtc.Value.UtcTicks : DBNull.Value);
                     upsertCmd.Parameters.AddWithValue("@activeRun", (object?)effectiveActiveRunId ?? DBNull.Value);
+                    upsertCmd.Parameters.AddWithValue("@entryOp", (object?)plan.EntryOperationName ?? DBNull.Value);
+                    upsertCmd.Parameters.AddWithValue("@entryInput", (object?)plan.EntryInputJson ?? DBNull.Value);
                     upsertCmd.Parameters.AddWithValue("@now", nowTicks);
                     await upsertCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
@@ -417,6 +511,7 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                         );
                         """;
                     insertRun.Parameters.AddWithValue("@runId", newRunId.Value);
+                    var initialRunState = string.IsNullOrWhiteSpace(plan.EntryOperationName) ? RunState.Running : RunState.Created;
                     insertRun.Parameters.AddWithValue("@tenantId", plan.TenantId.Value);
                     insertRun.Parameters.AddWithValue("@solutionId", solutionId.Value);
                     insertRun.Parameters.AddWithValue("@spiderId", plan.SpiderId.Value);
@@ -424,7 +519,7 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                     insertRun.Parameters.AddWithValue("@pkgVer", pkgVer);
                     insertRun.Parameters.AddWithValue("@pkgHash", pkgHash);
                     insertRun.Parameters.AddWithValue("@idemKey", runIdemKey);
-                    insertRun.Parameters.AddWithValue("@state", (int)RunState.Running);
+                    insertRun.Parameters.AddWithValue("@state", (int)initialRunState);
                     insertRun.Parameters.AddWithValue("@now", nowTicks);
 
                     var inserted = await insertRun.ExecuteNonQueryAsync(token).ConfigureAwait(false);
@@ -457,16 +552,17 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                     nowTicks,
                     token).ConfigureAwait(false);
 
+                var createdState = string.IsNullOrWhiteSpace(plan.EntryOperationName) ? RunState.Running : RunState.Created;
                 var runRecord = new RunRecord(
                     RunId: newRunId,
                     TenantId: plan.TenantId,
                     SolutionId: solutionId,
                     SpiderId: plan.SpiderId,
                     PackageVersion: new PackageVersionKey(pkgId, pkgVer, pkgHash),
-                    State: RunState.Running,
+                    State: createdState,
                     Revision: PolicyRevision.Zero,
                     CreatedAtUtc: nowUtc,
-                    StartedAtUtc: nowUtc,
+                    StartedAtUtc: createdState == RunState.Running ? nowUtc : null,
                     CompletedAtUtc: null,
                     IsContinuous: false);
 
@@ -702,6 +798,8 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
         DateTimeOffset? lastFire = reader.IsDBNull(19) ? null : new DateTimeOffset(reader.GetInt64(19), TimeSpan.Zero);
         DateTimeOffset? oneShot = reader.IsDBNull(20) ? null : new DateTimeOffset(reader.GetInt64(20), TimeSpan.Zero);
         RunId? activeRun = reader.IsDBNull(21) ? null : new RunId(reader.GetString(21));
+        var entryOp = reader.IsDBNull(22) ? null : reader.GetString(22);
+        var entryInput = reader.IsDBNull(23) ? null : reader.GetString(23);
 
         return new SchedulePlan(
             PlanId: planId,
@@ -724,7 +822,9 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
             LastFireUtc: lastFire,
             ActiveRunId: activeRun,
             ExcludedDates: DeserializeExcludedDates(excludedJson),
-            OneShotAtUtc: oneShot);
+            OneShotAtUtc: oneShot,
+            EntryOperationName: string.IsNullOrWhiteSpace(entryOp) ? null : entryOp,
+            EntryInputJson: string.IsNullOrWhiteSpace(entryInput) ? null : entryInput);
     }
 
     private static void ValidatePlan(SchedulePlan plan)
@@ -806,7 +906,7 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                time_zone_id, excluded_dates_json, enabled,
                misfire_policy, overlap_policy, max_catchup_count,
                revision, COALESCE(next_fire_utc, next_fire_at_utc), last_fire_utc,
-               one_shot_at_utc, active_run_id
+               one_shot_at_utc, active_run_id, entry_operation_name, entry_input_json
         FROM runtime_plan
         """;
 }
