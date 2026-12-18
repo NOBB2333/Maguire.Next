@@ -16,6 +16,7 @@
     <ProjectReference Include="..\..\src\Crawler.Scheduling\Crawler.Scheduling.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Sdk\Crawler.Sdk.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Transport.Http\Crawler.Transport.Http.csproj" />
+    <ProjectReference Include="..\..\benchmarks\Crawler.Benchmarks.WorkloadServer\Crawler.Benchmarks.WorkloadServer.csproj" />
   </ItemGroup>
 
   <ItemGroup>

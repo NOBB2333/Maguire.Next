@@ -103,24 +103,54 @@ public sealed class RequestBuilder
         ThrowIfAlreadySigned("Cannot change request URI after marking request signed.");
         ArgumentNullException.ThrowIfNull(uri);
 
-        if (Target.Uri.IsAbsoluteUri)
-        {
-            if (uri.IsAbsoluteUri &&
-                (!string.Equals(uri.Scheme, Target.Uri.Scheme, StringComparison.OrdinalIgnoreCase) ||
-                 !string.Equals(uri.Host, Target.Uri.Host, StringComparison.OrdinalIgnoreCase) ||
-                 uri.Port != Target.Uri.Port))
-            {
-                throw new InvalidOperationException(
-                    $"Post-admission URI '{uri}' escapes admitted target origin '{Target.Uri.Scheme}://{Target.Uri.Host}:{Target.Uri.Port}'.");
-            }
-        }
-        else if (uri.IsAbsoluteUri)
+        var rawOriginal = uri.OriginalString.TrimStart();
+        if (rawOriginal.StartsWith("//", StringComparison.Ordinal) ||
+            rawOriginal.StartsWith(@"\\", StringComparison.Ordinal) ||
+            rawOriginal.StartsWith(@"/\", StringComparison.Ordinal) ||
+            rawOriginal.StartsWith(@"\/", StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
-                $"Cannot replace relative admitted target '{Target.Uri}' with absolute URI '{uri}' post-admission.");
+                "Protocol-relative or backslash-prefixed URI is forbidden post-admission because it can escape the admitted target origin.");
         }
 
-        _uri = uri;
+        if (Target.Uri.IsAbsoluteUri)
+        {
+            Uri effectiveUri;
+            if (uri.IsAbsoluteUri)
+            {
+                effectiveUri = uri;
+            }
+            else if (!Uri.TryCreate(Target.Uri, uri, out var resolved) || !resolved.IsAbsoluteUri)
+            {
+                throw new InvalidOperationException(
+                    $"Failed to resolve relative URI against admitted target origin '{FormatOrigin(Target.Uri)}'.");
+            }
+            else
+            {
+                effectiveUri = resolved;
+            }
+
+            if (!string.Equals(effectiveUri.Scheme, Target.Uri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(effectiveUri.IdnHost, Target.Uri.IdnHost, StringComparison.OrdinalIgnoreCase) ||
+                effectiveUri.Port != Target.Uri.Port)
+            {
+                throw new InvalidOperationException(
+                    $"Post-admission URI '{SanitizeUriForError(effectiveUri)}' escapes admitted target origin '{FormatOrigin(Target.Uri)}'.");
+            }
+
+            _uri = effectiveUri;
+        }
+        else
+        {
+            if (uri.IsAbsoluteUri)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot replace relative admitted target '{SanitizeUriForError(Target.Uri)}' with absolute URI '{SanitizeUriForError(uri)}' post-admission.");
+            }
+
+            _uri = uri;
+        }
+
         return this;
     }
 
@@ -434,5 +464,26 @@ public sealed class RequestBuilder
         {
             throw new InvalidOperationException(message);
         }
+    }
+
+    private static string FormatOrigin(Uri absoluteUri) =>
+        $"{absoluteUri.Scheme}://{absoluteUri.IdnHost}:{absoluteUri.Port}";
+
+    private static string SanitizeUriForError(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri)
+        {
+            var raw = uri.OriginalString;
+            var cut = raw.IndexOfAny(['?', '#']);
+            return cut >= 0 ? raw[..cut] : raw;
+        }
+
+        if (string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}{uri.AbsolutePath}";
+        }
+
+        return $"{uri.Scheme}:<redacted>";
     }
 }

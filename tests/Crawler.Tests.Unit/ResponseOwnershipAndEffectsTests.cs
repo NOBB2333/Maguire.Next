@@ -223,19 +223,40 @@ public sealed class ResponseOwnershipAndEffectsTests
     [Fact]
     public void RequestBuilder_EnforcesOriginBoundary_SignedHeaderImmutability_QueryHygiene_AndReadOnlyCollections()
     {
-        // Absolute target enforces scheme/host/port boundary post-admission.
+        // Absolute target enforces scheme/host/port boundary post-admission AND preserves origin on relative paths (WP04A-02).
         var absTarget = new RequestTarget("catalog", new Uri("https://api.catalog.local:8443/v1/items"));
         var absBuilder = new RequestBuilder(absTarget);
         absBuilder.WithUri(new Uri("https://api.catalog.local:8443/v2/items")); // Same origin allowed.
-        absBuilder.WithPath("/v3/items"); // Relative path allowed.
-        Assert.Throws<InvalidOperationException>(() => absBuilder.WithUri(new Uri("https://evil.local:8443/v1/items")));
+        absBuilder.WithPath("/v3/items"); // Relative path resolves against admitted origin!
+        Assert.Equal(new Uri("https://api.catalog.local:8443/v3/items"), absBuilder.Uri);
+        using (var resolvedPrepared = absBuilder.BuildPreparedRequest())
+        {
+            Assert.Equal(new Uri("https://api.catalog.local:8443/v3/items"), resolvedPrepared.Uri);
+        }
+
+        absBuilder.WithPath("details/42");
+        Assert.Equal(new Uri("https://api.catalog.local:8443/v1/details/42"), absBuilder.Uri);
+
+        var escapeEx = Assert.Throws<InvalidOperationException>(
+            () => absBuilder.WithUri(new Uri("https://user:supersecret@evil.local:8443/v1/items?token=secret123")));
+        Assert.DoesNotContain("supersecret", escapeEx.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret123", escapeEx.Message, StringComparison.Ordinal);
+
         Assert.Throws<InvalidOperationException>(() => absBuilder.WithUri(new Uri("http://api.catalog.local:8443/v1/items")));
         Assert.Throws<InvalidOperationException>(() => absBuilder.WithUri(new Uri("https://api.catalog.local:9443/v1/items")));
 
-        // Relative target rejects escaping to any absolute URI.
+        // Relative target rejects escaping to any absolute URI or protocol-relative/backslash URI.
         var relTarget = RequestTarget.ForSource("catalog", "/api/price?", new SessionId("sess-a"), method: "POST");
         var builder = new RequestBuilder(relTarget);
-        Assert.Throws<InvalidOperationException>(() => builder.WithUri(new Uri("https://evil.local/steal")));
+        var relEscapeEx = Assert.Throws<InvalidOperationException>(
+            () => builder.WithUri(new Uri("https://user:pw@evil.local/steal?k=secretval")));
+        Assert.DoesNotContain("pw", relEscapeEx.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secretval", relEscapeEx.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => builder.WithPath("//evil.com/path"));
+        Assert.Throws<InvalidOperationException>(() => absBuilder.WithPath("//evil.com/path"));
+        Assert.Throws<InvalidOperationException>(() => absBuilder.WithPath(@"\/evil.com/path"));
+        Assert.Throws<InvalidOperationException>(() => absBuilder.WithPath(@"/\evil.com/path"));
+        Assert.Throws<InvalidOperationException>(() => absBuilder.WithUri(new Uri(@"\\evil.com\path", UriKind.RelativeOrAbsolute)));
         Assert.Throws<ArgumentException>(() => builder.WithMethod("POST /evil"));
         Assert.Throws<ArgumentException>(() => builder.WithMethod("GET\r\n"));
 

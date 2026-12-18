@@ -295,7 +295,7 @@ public sealed class SdkContractTests
             SdkVersion: "0.1.0",
             Runtime: "managed",
             EntryAssembly: "Product.Spider.dll",
-            EntryType: "Crawler.Generated.GeneratedSpiderRegistry",
+            EntryType: "Crawler.Generated.Product_Spider.GeneratedSpiderRegistry",
             Spiders: [new SpiderManifestEntry(spiderId, ["price.query", "price.normalize"], ["parse.catalog"])],
             Capabilities: ["http", "assets"],
             ConfigurationSchema: "schemas/config.json");
