@@ -149,10 +149,28 @@ public sealed class SqliteOutboxStore : IOutboxClaimStore, IDisposable
     }
 
     /// <inheritdoc />
-    public async ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+    public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct = default) =>
+        ClaimPendingBatchFencedCoreAsync(topic: null, claimLease, maxCount, ct);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        string topic,
         TimeSpan claimLease,
         int maxCount,
         CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        return ClaimPendingBatchFencedCoreAsync(topic, claimLease, maxCount, ct);
+    }
+
+    private async ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedCoreAsync(
+        string? topic,
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct)
     {
         if (claimLease <= TimeSpan.Zero)
         {
@@ -172,18 +190,32 @@ public sealed class SqliteOutboxStore : IOutboxClaimStore, IDisposable
                 await using (var selectCmd = conn.CreateCommand())
                 {
                     selectCmd.Transaction = tx;
-                    selectCmd.CommandText =
-                        """
-                        SELECT event_id, topic, event_type, payload_utf8, partition_key, created_at_utc, delivery_attempts, claim_epoch
-                        FROM events_outbox
-                        WHERE status = 0
-                          AND next_attempt_at_utc <= @now
-                          AND (claimed_until_utc IS NULL OR claimed_until_utc <= @now)
-                        ORDER BY next_attempt_at_utc ASC, created_at_utc ASC, event_id ASC
-                        LIMIT @limit;
-                        """;
+                    selectCmd.CommandText = topic is null
+                        ? """
+                          SELECT event_id, topic, event_type, payload_utf8, partition_key, created_at_utc, delivery_attempts, claim_epoch
+                          FROM events_outbox
+                          WHERE status = 0
+                            AND next_attempt_at_utc <= @now
+                            AND (claimed_until_utc IS NULL OR claimed_until_utc <= @now)
+                          ORDER BY next_attempt_at_utc ASC, created_at_utc ASC, event_id ASC
+                          LIMIT @limit;
+                          """
+                        : """
+                          SELECT event_id, topic, event_type, payload_utf8, partition_key, created_at_utc, delivery_attempts, claim_epoch
+                          FROM events_outbox
+                          WHERE status = 0
+                            AND topic = @topic
+                            AND next_attempt_at_utc <= @now
+                            AND (claimed_until_utc IS NULL OR claimed_until_utc <= @now)
+                          ORDER BY next_attempt_at_utc ASC, created_at_utc ASC, event_id ASC
+                          LIMIT @limit;
+                          """;
                     selectCmd.Parameters.AddWithValue("@now", nowTicks);
                     selectCmd.Parameters.AddWithValue("@limit", maxCount);
+                    if (topic is not null)
+                    {
+                        selectCmd.Parameters.AddWithValue("@topic", topic);
+                    }
 
                     await using var reader = await selectCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                     while (await reader.ReadAsync(token).ConfigureAwait(false))

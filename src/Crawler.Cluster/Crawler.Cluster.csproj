@@ -8,8 +8,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Protobuf Include="Protos\cluster_node.proto" GrpcServices="Both" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.Net.Client" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="all" />
-</ItemGroup>
+  </ItemGroup>
 </Project>

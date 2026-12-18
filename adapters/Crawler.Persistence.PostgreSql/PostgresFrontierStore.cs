@@ -100,6 +100,10 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public PostgresIncrementalStateStore CreateIncrementalStateStore() =>
         new(_options, _dataSource);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresClusterStateStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresClusterStateStore CreateClusterStateStore() =>
+        new(_options, _dataSource);
+
     internal PostgresTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
         new(_options, _dataSource, _externalIdAllocator, AllocateTaskIdsOutsideTxAsync, faultInjectionHook);
 
@@ -946,12 +950,23 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     }
 
     /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ClaimedTask>> ClaimBatchAsync(
+        RunId runId,
+        PartitionId partitionId,
+        WorkerId workerId,
+        int maxCount,
+        TimeSpan leaseDuration,
+        CancellationToken ct = default) =>
+        ClaimBatchAsync(runId, partitionId, workerId, maxCount, leaseDuration, expectedPartitionOwnerEpoch: null, ct);
+
+    /// <inheritdoc />
     public async ValueTask<IReadOnlyList<ClaimedTask>> ClaimBatchAsync(
         RunId runId,
         PartitionId partitionId,
         WorkerId workerId,
         int maxCount,
         TimeSpan leaseDuration,
+        long? expectedPartitionOwnerEpoch,
         CancellationToken ct = default)
     {
         if (!runId.IsValid)
@@ -974,7 +989,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
         await using var tx = await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
         try
         {
-            // Exact TECHNICAL-SPEC.md §8.1 claim protocol: FOR SHARE linearizes against PauseRunAsync FOR UPDATE.
+            // Lock order 1: runtime.run FOR SHARE linearizes against PauseRunAsync/CancelRunAsync FOR UPDATE (§8.1).
             RunState runState;
             PolicyRevision runRevision;
             await using (var runCmd = new NpgsqlCommand(
@@ -999,6 +1014,23 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
             {
                 await tx.CommitAsync(ct).ConfigureAwait(false);
                 return [];
+            }
+
+            // Lock order 2: cluster.partition FOR SHARE strictly after runtime.run and before runtime.task (WP08, R15).
+            if (expectedPartitionOwnerEpoch.HasValue)
+            {
+                var partitionFenceError = await CheckPartitionOwnerEpochAsync(
+                    conn,
+                    tx,
+                    partitionId,
+                    expectedPartitionOwnerEpoch.Value,
+                    requireActiveForClaim: true,
+                    ct).ConfigureAwait(false);
+                if (partitionFenceError is not null)
+                {
+                    await tx.CommitAsync(ct).ConfigureAwait(false);
+                    return [];
+                }
             }
 
             var claimed = new List<ClaimedTask>(Math.Min(maxCount, 64));
@@ -1269,7 +1301,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                 var run = await ReadRunByIdAsync(conn, tx, request.RunId, "FOR SHARE", ct).ConfigureAwait(false)
                     ?? throw new KeyNotFoundException($"Run '{request.RunId}' was not found.");
 
-                // Enforce optional cluster partition owner epoch fence (WP02-F20).
+                // Lock order 2: cluster.partition FOR SHARE strictly after runtime.run and before runtime.task (WP02-F20, WP08, R15).
                 string? partitionFenceError = null;
                 if (request.PartitionOwnerEpoch.HasValue)
                 {
@@ -1278,6 +1310,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                         tx,
                         request.PartitionId,
                         request.PartitionOwnerEpoch.Value,
+                        requireActiveForClaim: false,
                         ct).ConfigureAwait(false);
                 }
 
@@ -3113,25 +3146,69 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
         NpgsqlTransaction tx,
         PartitionId partitionId,
         long expectedOwnerEpoch,
+        bool requireActiveForClaim,
         CancellationToken ct)
     {
+        // Strictly locks cluster.partition FOR SHARE right after runtime.run FOR SHARE and before runtime.task FOR UPDATE
+        // so concurrent partition ownership transfers (FOR UPDATE) linearize cleanly with claims and commits (R15).
         await using var cmd = new NpgsqlCommand(
-            "SELECT owner_epoch FROM cluster.partition WHERE partition_id = @partId;",
+            """
+            SELECT owner_id,
+                   owner_epoch,
+                   (lease_until IS NULL OR lease_until <= clock_timestamp()) AS lease_expired,
+                   phase
+            FROM cluster.partition
+            WHERE partition_id = @partId
+            FOR SHARE;
+            """,
             conn,
             tx);
         cmd.CommandTimeout = _options.CommandTimeoutSeconds;
         cmd.Parameters.AddWithValue("@partId", partitionId.Value);
 
-        var scalar = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-        if (scalar is null || scalar is DBNull)
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            return null;
+            return $"Partition {partitionId} is not registered in cluster.partition.";
         }
 
-        var actualEpoch = Convert.ToInt64(scalar, System.Globalization.CultureInfo.InvariantCulture);
-        return actualEpoch == expectedOwnerEpoch
-            ? null
-            : $"Stale partition owner epoch for partition {partitionId}: expected {actualEpoch}, got {expectedOwnerEpoch}.";
+        var ownerId = reader.IsDBNull(0) ? null : reader.GetString(0);
+        var actualEpoch = reader.GetInt64(1);
+        var leaseExpired = reader.GetBoolean(2);
+        var phase = (RebalancePhase)reader.GetInt16(3);
+
+        if (string.IsNullOrEmpty(ownerId))
+        {
+            return $"Partition {partitionId} has no active owner.";
+        }
+
+        if (actualEpoch != expectedOwnerEpoch)
+        {
+            return $"Stale partition owner epoch for partition {partitionId}: expected {actualEpoch}, got {expectedOwnerEpoch}.";
+        }
+
+        if (leaseExpired)
+        {
+            return $"Partition {partitionId} lease is missing or expired at epoch {actualEpoch}.";
+        }
+
+        if (phase is RebalancePhase.Expired or RebalancePhase.Fenced)
+        {
+            return $"Partition {partitionId} is fenced in phase '{phase}'.";
+        }
+
+        if (requireActiveForClaim && phase != RebalancePhase.Active)
+        {
+            return $"Partition {partitionId} is in phase '{phase}' and cannot accept new task claims.";
+        }
+
+        if (!requireActiveForClaim &&
+            phase is RebalancePhase.Checkpointed or RebalancePhase.OwnerTransferred or RebalancePhase.Recovering)
+        {
+            return $"Partition {partitionId} is in phase '{phase}' and cannot accept commits until Active.";
+        }
+
+        return null;
     }
 
     private async ValueTask InsertResultsIdempotentBatchAsync(

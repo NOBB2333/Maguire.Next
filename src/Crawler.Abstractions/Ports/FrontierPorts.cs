@@ -392,6 +392,30 @@ public interface IFrontierStore
         TimeSpan leaseDuration,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// Claims up to <paramref name="maxCount"/> ready tasks for a worker with monotonic lease epochs,
+    /// atomically enforcing <paramref name="expectedPartitionOwnerEpoch"/> against authoritative partition ownership
+    /// (<c>FOR SHARE</c> in PostgreSQL strictly after <c>runtime.run FOR SHARE</c> and before <c>runtime.task FOR UPDATE</c>;
+    /// TECHNICAL-SPEC.md §12.3.2, R15).
+    /// </summary>
+    ValueTask<IReadOnlyList<ClaimedTask>> ClaimBatchAsync(
+        RunId runId,
+        PartitionId partitionId,
+        WorkerId workerId,
+        int maxCount,
+        TimeSpan leaseDuration,
+        long? expectedPartitionOwnerEpoch,
+        CancellationToken ct = default)
+    {
+        if (expectedPartitionOwnerEpoch.HasValue)
+        {
+            throw new NotSupportedException(
+                "Partition-fenced ClaimBatchAsync requires a frontier store that enforces expectedPartitionOwnerEpoch.");
+        }
+
+        return ClaimBatchAsync(runId, partitionId, workerId, maxCount, leaseDuration, ct);
+    }
+
     /// <summary>Renews active leases checking owner and fencing epoch, returning per-item results.</summary>
     ValueTask<IReadOnlyList<LeaseRenewalResult>> RenewLeasesAsync(
         WorkerId workerId,

@@ -27,6 +27,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the additive V006 four-layer incremental state and outbox/inbox delivery migration.</summary>
     public const string IncrementalAndDeliverySchemaVersion = "V006_IncrementalAndDelivery";
 
+    /// <summary>Gets the version identifier of the additive V007 cluster membership, versioned routing manifests, rebalance journal, and atomic placement reservation migration.</summary>
+    public const string ClusterCoordinationSchemaVersion = "V007_ClusterCoordinationAndRebalance";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -202,6 +205,23 @@ public sealed class PostgresMigrationRunner
                     await recordV006Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(IncrementalAndDeliverySchemaVersion);
+                }
+
+                var v007Exists = await IsMigrationAppliedAsync(conn, tx, ClusterCoordinationSchemaVersion, ct).ConfigureAwait(false);
+                if (!v007Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V007ClusterCoordinationSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV007Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV007Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV007Cmd.Parameters.AddWithValue("@v", ClusterCoordinationSchemaVersion);
+                    recordV007Cmd.Parameters.AddWithValue("@d", "Additive V007 cluster.worker/partition/rebalance extensions, cluster.routing_manifest, and cluster.placement_reservation");
+                    await recordV007Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(ClusterCoordinationSchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -1154,5 +1174,80 @@ public sealed class PostgresMigrationRunner
             FOREIGN KEY (tenant_id, entity_type, entity_key)
                 REFERENCES runtime.business_entity (tenant_id, entity_type, entity_key)
         );
+        """;
+
+    private const string V007ClusterCoordinationSchemaSql =
+        """
+        ALTER TABLE cluster.worker
+            ADD COLUMN IF NOT EXISTS pool_id TEXT NOT NULL DEFAULT 'default',
+            ADD COLUMN IF NOT EXISTS labels_json TEXT NOT NULL DEFAULT '{}',
+            ADD COLUMN IF NOT EXISTS protocol_versions_json TEXT NOT NULL DEFAULT '["v1"]';
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_worker_pool_state
+            ON cluster.worker (pool_id, state, last_seen);
+
+        ALTER TABLE cluster.partition
+            ADD COLUMN IF NOT EXISTS phase SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
+
+        UPDATE cluster.partition
+        SET phase = CASE LOWER(status)
+            WHEN 'draining' THEN 1
+            WHEN 'checkpointed' THEN 2
+            WHEN 'ownertransferred' THEN 3
+            WHEN 'expired' THEN 4
+            WHEN 'fenced' THEN 5
+            WHEN 'recovering' THEN 6
+            ELSE phase
+        END
+        WHERE phase = 0
+          AND LOWER(status) NOT IN ('active', 'inactive');
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_partition_lease_until
+            ON cluster.partition (lease_until);
+
+        ALTER TABLE cluster.rebalance
+            ADD COLUMN IF NOT EXISTS is_forced BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_cluster_rebalance_active_partition
+            ON cluster.rebalance (partition_id)
+            WHERE completed_at IS NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_rebalance_partition_updated
+            ON cluster.rebalance (partition_id, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS cluster.routing_manifest (
+            route_version BIGINT PRIMARY KEY CHECK (route_version >= 1),
+            virtual_partition_count INTEGER NOT NULL CHECK (virtual_partition_count > 0),
+            shards_json TEXT NOT NULL,
+            bucket_to_shard_json TEXT NOT NULL,
+            hot_source_split_json TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.placement_reservation (
+            reservation_id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL UNIQUE,
+            worker_id TEXT NOT NULL,
+            worker_incarnation BIGINT NOT NULL,
+            pool_id TEXT NOT NULL,
+            reserved_memory_bytes BIGINT NOT NULL DEFAULT 0 CHECK (reserved_memory_bytes >= 0),
+            reserved_disk_bytes BIGINT NOT NULL DEFAULT 0 CHECK (reserved_disk_bytes >= 0),
+            reserved_bandwidth_bps BIGINT NOT NULL DEFAULT 0 CHECK (reserved_bandwidth_bps >= 0),
+            reserved_cpu_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_cpu_slots >= 0),
+            reserved_http_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_http_slots >= 0),
+            reserved_asset_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_asset_slots >= 0),
+            reserved_browser_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_browser_slots >= 0),
+            policy_revision BIGINT NOT NULL DEFAULT 0,
+            expires_at TIMESTAMPTZ NOT NULL,
+            bound BOOLEAN NOT NULL DEFAULT FALSE,
+            bound_at TIMESTAMPTZ NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_placement_reservation_worker_expiry
+            ON cluster.placement_reservation (worker_id, worker_incarnation, expires_at);
         """;
 }

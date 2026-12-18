@@ -811,7 +811,8 @@ public sealed class FrontierStoreContractTests
             await rawConn.OpenAsync();
             await using var cmd = rawConn.CreateCommand();
             cmd.CommandText =
-                "INSERT INTO cluster_partition (partition_id, route_version, shard_id, owner_id, owner_epoch, phase) VALUES (0, 1, 'shard-0', 'w1', 5, 0);";
+                "INSERT INTO cluster_partition (partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until_utc, phase) VALUES (0, 1, 'shard-0', 'w1', 5, @leaseUntil, 0);";
+            cmd.Parameters.AddWithValue("@leaseUntil", clock.GetUtcNow().AddMinutes(5).UtcTicks);
             await cmd.ExecuteNonQueryAsync();
         }
 

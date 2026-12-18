@@ -26,7 +26,8 @@ public sealed class IncrementalAndDeliveryContractTests
         {
             var applied = await frontier.MigrateAsync();
             Assert.Contains(SqliteMigrationRunner.IncrementalAndDeliverySchemaVersion, applied);
-            Assert.Equal(6, applied.Count);
+            Assert.Contains(SqliteMigrationRunner.ClusterCoordinationSchemaVersion, applied);
+            Assert.Equal(7, applied.Count);
             Assert.Empty(await frontier.MigrateAsync());
 
             var outbox = frontier.CreateOutboxStore();

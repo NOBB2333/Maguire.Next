@@ -40,6 +40,7 @@ public static class ControlPlaneEndpoints
         app.UseMiddleware<TenantAuthMiddleware>();
         app.MapOpenApi("/openapi/v1.json");
         app.MapGrpcService<GrpcControlService>();
+        app.MapGrpcService<ClusterNodeGrpcService>();
 
         // ==================== Health, Capabilities & Native Prometheus Metrics ====================
 

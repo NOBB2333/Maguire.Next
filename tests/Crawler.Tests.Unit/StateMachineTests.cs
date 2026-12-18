@@ -53,6 +53,7 @@ public sealed class StateMachineTests
     private static readonly HashSet<(WorkerState From, WorkerState To)> AllowedWorkerTransitions =
     [
         (WorkerState.Joining, WorkerState.Active),
+        (WorkerState.Joining, WorkerState.Draining),
         (WorkerState.Joining, WorkerState.Offline),
         (WorkerState.Joining, WorkerState.Expired),
         (WorkerState.Active, WorkerState.Draining),

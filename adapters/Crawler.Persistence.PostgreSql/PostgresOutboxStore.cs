@@ -152,10 +152,28 @@ public sealed class PostgresOutboxStore : IOutboxClaimStore, IAsyncDisposable, I
     }
 
     /// <inheritdoc />
-    public async ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+    public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct = default) =>
+        ClaimPendingBatchFencedCoreAsync(topic: null, claimLease, maxCount, ct);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        string topic,
         TimeSpan claimLease,
         int maxCount,
         CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        return ClaimPendingBatchFencedCoreAsync(topic, claimLease, maxCount, ct);
+    }
+
+    private async ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedCoreAsync(
+        string? topic,
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct)
     {
         if (claimLease <= TimeSpan.Zero)
         {
@@ -169,30 +187,53 @@ public sealed class PostgresOutboxStore : IOutboxClaimStore, IAsyncDisposable, I
         try
         {
             var leaseMs = Math.Max(1.0, claimLease.TotalMilliseconds);
-            await using var cmd = new NpgsqlCommand(
-                """
-                WITH claimed AS (
-                    SELECT event_id
-                    FROM events.outbox
-                    WHERE status = 0
-                      AND next_attempt_at <= clock_timestamp()
-                      AND (claimed_until IS NULL OR claimed_until <= clock_timestamp())
-                    ORDER BY next_attempt_at ASC, created_at ASC, event_id ASC
-                    FOR UPDATE SKIP LOCKED
-                    LIMIT @limit
-                )
-                UPDATE events.outbox o
-                SET claimed_until = clock_timestamp() + (@leaseMs * interval '1 millisecond'),
-                    claim_epoch = o.claim_epoch + 1
-                FROM claimed
-                WHERE o.event_id = claimed.event_id
-                RETURNING o.event_id, o.topic, o.event_type, o.payload_utf8, o.partition_key, o.created_at, o.delivery_attempts, o.claim_epoch;
-                """,
-                conn,
-                tx);
+            var sql = topic is null
+                ? """
+                  WITH claimed AS (
+                      SELECT event_id
+                      FROM events.outbox
+                      WHERE status = 0
+                        AND next_attempt_at <= clock_timestamp()
+                        AND (claimed_until IS NULL OR claimed_until <= clock_timestamp())
+                      ORDER BY next_attempt_at ASC, created_at ASC, event_id ASC
+                      FOR UPDATE SKIP LOCKED
+                      LIMIT @limit
+                  )
+                  UPDATE events.outbox o
+                  SET claimed_until = clock_timestamp() + (@leaseMs * interval '1 millisecond'),
+                      claim_epoch = o.claim_epoch + 1
+                  FROM claimed
+                  WHERE o.event_id = claimed.event_id
+                  RETURNING o.event_id, o.topic, o.event_type, o.payload_utf8, o.partition_key, o.created_at, o.delivery_attempts, o.claim_epoch;
+                  """
+                : """
+                  WITH claimed AS (
+                      SELECT event_id
+                      FROM events.outbox
+                      WHERE status = 0
+                        AND topic = @topic
+                        AND next_attempt_at <= clock_timestamp()
+                        AND (claimed_until IS NULL OR claimed_until <= clock_timestamp())
+                      ORDER BY next_attempt_at ASC, created_at ASC, event_id ASC
+                      FOR UPDATE SKIP LOCKED
+                      LIMIT @limit
+                  )
+                  UPDATE events.outbox o
+                  SET claimed_until = clock_timestamp() + (@leaseMs * interval '1 millisecond'),
+                      claim_epoch = o.claim_epoch + 1
+                  FROM claimed
+                  WHERE o.event_id = claimed.event_id
+                  RETURNING o.event_id, o.topic, o.event_type, o.payload_utf8, o.partition_key, o.created_at, o.delivery_attempts, o.claim_epoch;
+                  """;
+
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
             cmd.CommandTimeout = _options.CommandTimeoutSeconds;
             cmd.Parameters.AddWithValue("@limit", maxCount);
             cmd.Parameters.AddWithValue("@leaseMs", leaseMs);
+            if (topic is not null)
+            {
+                cmd.Parameters.AddWithValue("@topic", topic);
+            }
 
             var claimed = new List<ClaimedOutboxMessage>();
             await using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))

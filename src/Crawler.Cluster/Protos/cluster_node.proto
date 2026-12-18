@@ -1,0 +1,233 @@
+syntax = "proto3";
+
+package crawler.cluster.v1;
+
+option csharp_namespace = "Crawler.Cluster.Grpc.V1";
+
+// Authoritative Cluster Node Control Protocol (TECHNICAL-SPEC.md §12.4).
+// NOTE: Connection or stream presence is NEVER a lock; authoritative partition/task leases and monotonic epochs always govern.
+service ClusterNodeService {
+  rpc RegisterWorker (RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat (HeartbeatRequest) returns (HeartbeatResponse);
+  rpc PullTasks (PullTasksRequest) returns (PullTasksResponse);
+  rpc RenewLeases (RenewLeasesRequest) returns (RenewLeasesResponse);
+  rpc CommitBatch (CommitBatchGrpcRequest) returns (CommitBatchGrpcResponse);
+  rpc ReleaseOrDrain (ReleaseOrDrainRequest) returns (ReleaseOrDrainResponse);
+  rpc WatchRun (WatchRunRequest) returns (stream WatchRunEvent);
+  rpc CheckPlugin (CheckPluginRequest) returns (CheckPluginResponse);
+}
+
+message PluginVersionProto {
+  string package_id = 1;
+  string version = 2;
+  string content_hash = 3;
+}
+
+message WorkerCapacityProto {
+  int32 cpu_slots_available = 1;
+  int32 http_slots_available = 2;
+  int32 asset_slots_available = 3;
+  int32 browser_slots_available = 4;
+  int64 memory_available_bytes = 5;
+  int64 disk_available_bytes = 6;
+  int64 bandwidth_available_bytes_per_sec = 7;
+  int32 active_leases = 8;
+  double failure_rate = 9;
+  int64 telemetry_observed_utc_ticks = 10;
+}
+
+message RegisterWorkerRequest {
+  string worker_id = 1;
+  int64 incarnation = 2;
+  string zone = 3;
+  string pool_id = 4;
+  repeated string capabilities = 5;
+  repeated string protocol_versions = 6;
+  repeated PluginVersionProto plugin_versions = 7;
+  map<string, string> labels = 8;
+  WorkerCapacityProto capacity = 9;
+  int32 initial_state = 10;
+  int64 telemetry_sequence = 11;
+}
+
+message RegisterWorkerResponse {
+  bool accepted = 1;
+  int64 config_revision = 2;
+  int64 route_version = 3;
+  int32 registered_state = 4;
+  string rejection_reason = 5;
+}
+
+message HeartbeatRequest {
+  string worker_id = 1;
+  int64 incarnation = 2;
+  int64 telemetry_sequence = 3;
+  int32 state = 4;
+  WorkerCapacityProto capacity = 5;
+  int32 active_leases = 6;
+  int64 progress_completed = 7;
+}
+
+message HeartbeatResponse {
+  bool accepted = 1;
+  bool drain_requested = 2;
+  int64 route_version = 3;
+  string rejection_reason = 4;
+}
+
+message PullTasksRequest {
+  string run_id = 1;
+  int32 partition_id = 2;
+  int64 owner_epoch = 3;
+  bool has_owner_epoch = 4;
+  string worker_id = 5;
+  int64 worker_incarnation = 6;
+  optional int32 credits = 7;
+  int32 max_batch = 8;
+  int64 lease_duration_ms = 9;
+  repeated int32 supported_task_types = 10;
+}
+
+message ClaimedTaskProto {
+  int64 task_id = 1;
+  string run_id = 2;
+  int32 partition_id = 3;
+  int64 lease_epoch = 4;
+  int64 lease_until_utc_ticks = 5;
+  int32 attempt_count = 6;
+  int64 run_revision = 7;
+  bytes spec_json = 8;
+}
+
+message PullTasksResponse {
+  repeated ClaimedTaskProto tasks = 1;
+  string rejected_reason = 2;
+}
+
+message LeaseRenewalItemProto {
+  int64 task_id = 1;
+  int64 lease_epoch = 2;
+}
+
+message RenewLeasesRequest {
+  string worker_id = 1;
+  int64 worker_incarnation = 2;
+  int64 lease_extension_ms = 3;
+  repeated LeaseRenewalItemProto items = 4;
+}
+
+message LeaseRenewalResultProto {
+  int64 task_id = 1;
+  bool renewed = 2;
+  int64 new_lease_until_utc_ticks = 3;
+  string rejection_reason = 4;
+}
+
+message RenewLeasesResponse {
+  repeated LeaseRenewalResultProto results = 1;
+}
+
+message ResultEmissionProto {
+  string result_key = 1;
+  string schema_name = 2;
+  int32 schema_version = 3;
+  bytes payload_utf8 = 4;
+  string business_key = 5;
+  string content_hash = 6;
+}
+
+message CommitBatchItemProto {
+  int64 task_id = 1;
+  int64 lease_epoch = 2;
+  string worker_id = 3;
+  string idempotency_key = 4;
+  int32 outcome_kind = 5;
+  int32 error_category = 6;
+  string error_message = 7;
+  int64 retry_after_ms = 8;
+  repeated ResultEmissionProto results = 9;
+  repeated bytes child_task_specs_json = 10;
+}
+
+message CommitBatchGrpcRequest {
+  string run_id = 1;
+  int32 partition_id = 2;
+  int64 expected_run_revision = 3;
+  bool has_partition_owner_epoch = 4;
+  int64 partition_owner_epoch = 5;
+  string worker_id = 6;
+  int64 worker_incarnation = 7;
+  repeated CommitBatchItemProto items = 8;
+}
+
+message CommitItemResultProto {
+  int64 task_id = 1;
+  bool accepted = 2;
+  int32 status = 3;
+  int32 resulting_state = 4;
+  int32 accepted_child_tasks = 5;
+  int32 duplicate_child_tasks = 6;
+  string rejection_reason = 7;
+}
+
+message CommitBatchGrpcResponse {
+  repeated CommitItemResultProto results = 1;
+}
+
+message ReleaseOrDrainRequest {
+  string worker_id = 1;
+  int64 worker_incarnation = 2;
+  bool initiate_drain = 3;
+  string checkpoint_json = 4;
+  repeated LeaseRenewalItemProto items = 5;
+}
+
+message ReleaseOrDrainResponse {
+  bool accepted = 1;
+  int32 released_count = 2;
+  int32 worker_state = 3;
+  string rejection_reason = 4;
+  string checkpoint_json = 5;
+}
+
+message WatchRunRequest {
+  string run_id = 1;
+  int64 cursor = 2;
+  bool stop_when_terminal = 3;
+  int32 max_updates = 4;
+  int32 poll_interval_ms = 5;
+}
+
+message WatchRunEvent {
+  int64 cursor = 1;
+  string run_id = 2;
+  int32 run_state = 3;
+  int64 revision = 4;
+  bool is_snapshot = 5;
+  bool resync_required = 6;
+  int64 discovered = 7;
+  int64 admitted = 8;
+  int64 ready = 9;
+  int64 leased = 10;
+  int64 active = 11;
+  int64 succeeded = 12;
+  int64 dead = 13;
+  int64 cancelled = 14;
+  bool all_producers_sealed = 15;
+  int64 observed_at_utc_ticks = 16;
+}
+
+message CheckPluginRequest {
+  string package_id = 1;
+  string version = 2;
+  string content_hash = 3;
+  repeated string required_capabilities = 4;
+}
+
+message CheckPluginResponse {
+  bool compatible = 1;
+  bool verified = 2;
+  string active_version = 3;
+  string active_content_hash = 4;
+  string reason = 5;
+}

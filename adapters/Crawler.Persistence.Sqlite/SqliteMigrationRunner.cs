@@ -26,6 +26,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the additive V006 four-layer incremental state and outbox/inbox delivery migration.</summary>
     public const string IncrementalAndDeliverySchemaVersion = "V006_IncrementalAndDelivery";
 
+    /// <summary>Gets the identifier of the additive V007 cluster membership, versioned routing manifests, rebalance journal, and atomic placement reservation migration.</summary>
+    public const string ClusterCoordinationSchemaVersion = "V007_ClusterCoordinationAndRebalance";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -199,6 +202,24 @@ public sealed class SqliteMigrationRunner
 
                     applied.Add(IncrementalAndDeliverySchemaVersion);
                 }
+
+                var v007Applied = await IsMigrationAppliedAsync(conn, tx, ClusterCoordinationSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v007Applied)
+                {
+                    await ApplyV007ClusterCoordinationMigrationAsync(conn, tx, token).ConfigureAwait(false);
+
+                    await using var insertV007 = conn.CreateCommand();
+                    insertV007.Transaction = tx;
+                    insertV007.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV007.Parameters.AddWithValue("@v", ClusterCoordinationSchemaVersion);
+                    insertV007.Parameters.AddWithValue("@d", "Additive V007 cluster_worker/partition extensions, cluster_routing_manifest, cluster_rebalance, and cluster_placement_reservation");
+                    insertV007.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV007.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(ClusterCoordinationSchemaVersion);
+                }
             },
             ct).ConfigureAwait(false);
 
@@ -315,6 +336,25 @@ public sealed class SqliteMigrationRunner
             .ConfigureAwait(false);
 
         await ExecuteSqlAsync(conn, tx, V006IncrementalAndDeliveryTablesAndIndexesSql, ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask ApplyV007ClusterCoordinationMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        await EnsureColumnExistsAsync(conn, tx, "cluster_worker", "pool_id", "TEXT NOT NULL DEFAULT 'default'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "cluster_worker", "labels_json", "TEXT NOT NULL DEFAULT '{}'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "cluster_worker", "protocol_versions_json", "TEXT NOT NULL DEFAULT '[\"v1\"]'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "cluster_partition", "status", "TEXT NOT NULL DEFAULT 'Active'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "cluster_partition", "updated_at_utc", "INTEGER NOT NULL DEFAULT 0", ct)
+            .ConfigureAwait(false);
+
+        await ExecuteSqlAsync(conn, tx, V007ClusterCoordinationTablesAndIndexesSql, ct).ConfigureAwait(false);
     }
 
     private static async ValueTask EnsureColumnExistsAsync(
@@ -1089,5 +1129,80 @@ public sealed class SqliteMigrationRunner
             FOREIGN KEY (tenant_id, entity_type, entity_key)
                 REFERENCES runtime_business_entity (tenant_id, entity_type, entity_key)
         );
+        """;
+
+    private const string V007ClusterCoordinationTablesAndIndexesSql =
+        """
+        UPDATE cluster_partition
+        SET status = CASE phase
+            WHEN 1 THEN 'Draining'
+            WHEN 2 THEN 'Checkpointed'
+            WHEN 3 THEN 'OwnerTransferred'
+            WHEN 4 THEN 'Expired'
+            WHEN 5 THEN 'Fenced'
+            WHEN 6 THEN 'Recovering'
+            ELSE 'Active'
+        END
+        WHERE phase <> 0 AND status = 'Active';
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_worker_pool_state
+            ON cluster_worker (pool_id, state, last_seen_utc);
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_partition_lease_until
+            ON cluster_partition (lease_until_utc);
+
+        CREATE TABLE IF NOT EXISTS cluster_routing_manifest (
+            route_version INTEGER PRIMARY KEY CHECK (route_version >= 1),
+            virtual_partition_count INTEGER NOT NULL CHECK (virtual_partition_count > 0),
+            shards_json TEXT NOT NULL,
+            bucket_to_shard_json TEXT NOT NULL,
+            hot_source_split_json TEXT NOT NULL,
+            created_at_utc INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster_rebalance (
+            operation_id TEXT PRIMARY KEY,
+            partition_id INTEGER NOT NULL,
+            old_owner TEXT NULL,
+            new_owner TEXT NULL,
+            old_epoch INTEGER NOT NULL,
+            new_epoch INTEGER NOT NULL,
+            phase INTEGER NOT NULL,
+            is_forced INTEGER NOT NULL DEFAULT 0,
+            checkpoint_json TEXT NULL,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            completed_at_utc INTEGER NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_cluster_rebalance_active_partition
+            ON cluster_rebalance (partition_id)
+            WHERE completed_at_utc IS NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_rebalance_partition_updated
+            ON cluster_rebalance (partition_id, updated_at_utc DESC);
+
+        CREATE TABLE IF NOT EXISTS cluster_placement_reservation (
+            reservation_id TEXT PRIMARY KEY,
+            request_id TEXT NOT NULL UNIQUE,
+            worker_id TEXT NOT NULL,
+            worker_incarnation INTEGER NOT NULL,
+            pool_id TEXT NOT NULL,
+            reserved_memory_bytes INTEGER NOT NULL DEFAULT 0 CHECK (reserved_memory_bytes >= 0),
+            reserved_disk_bytes INTEGER NOT NULL DEFAULT 0 CHECK (reserved_disk_bytes >= 0),
+            reserved_bandwidth_bps INTEGER NOT NULL DEFAULT 0 CHECK (reserved_bandwidth_bps >= 0),
+            reserved_cpu_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_cpu_slots >= 0),
+            reserved_http_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_http_slots >= 0),
+            reserved_asset_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_asset_slots >= 0),
+            reserved_browser_slots INTEGER NOT NULL DEFAULT 0 CHECK (reserved_browser_slots >= 0),
+            policy_revision INTEGER NOT NULL DEFAULT 0,
+            expires_at_utc INTEGER NOT NULL,
+            bound INTEGER NOT NULL DEFAULT 0,
+            bound_at_utc INTEGER NULL,
+            created_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_placement_reservation_worker_expiry
+            ON cluster_placement_reservation (worker_id, worker_incarnation, expires_at_utc);
         """;
 }

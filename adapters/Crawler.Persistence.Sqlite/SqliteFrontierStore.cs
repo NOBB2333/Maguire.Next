@@ -83,6 +83,10 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public SqliteIncrementalStateStore CreateIncrementalStateStore() =>
         new(_context, ownsContext: false, _timeProvider);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteClusterStateStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteClusterStateStore CreateClusterStateStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
     internal SqliteTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
         new(_context, ownsContext: false, _timeProvider, _externalIdAllocator, faultInjectionHook);
 
@@ -798,6 +802,17 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
         WorkerId workerId,
         int maxCount,
         TimeSpan leaseDuration,
+        CancellationToken ct = default) =>
+        ClaimBatchAsync(runId, partitionId, workerId, maxCount, leaseDuration, expectedPartitionOwnerEpoch: null, ct);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ClaimedTask>> ClaimBatchAsync(
+        RunId runId,
+        PartitionId partitionId,
+        WorkerId workerId,
+        int maxCount,
+        TimeSpan leaseDuration,
+        long? expectedPartitionOwnerEpoch,
         CancellationToken ct = default)
     {
         if (!runId.IsValid)
@@ -826,6 +841,22 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                 if (run is null || run.State != RunState.Running)
                 {
                     return (IReadOnlyList<ClaimedTask>)[];
+                }
+
+                if (expectedPartitionOwnerEpoch.HasValue)
+                {
+                    var partitionFenceError = await CheckPartitionOwnerEpochAsync(
+                        conn,
+                        tx,
+                        partitionId,
+                        expectedPartitionOwnerEpoch.Value,
+                        nowTicks,
+                        requireActiveForClaim: true,
+                        token).ConfigureAwait(false);
+                    if (partitionFenceError is not null)
+                    {
+                        return (IReadOnlyList<ClaimedTask>)[];
+                    }
                 }
 
                 var candidates = new List<(long TaskId, byte[] SpecBytes)>(Math.Min(maxCount, 64));
@@ -1070,7 +1101,7 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                 var run = await ReadRunByIdAsync(conn, tx, request.RunId, token).ConfigureAwait(false)
                     ?? throw new KeyNotFoundException($"Run '{request.RunId}' was not found.");
 
-                // Enforce optional cluster partition owner epoch fence against cluster_partition (WP02-F20).
+                // Enforce optional cluster partition owner epoch fence against cluster_partition (WP02-F20, WP08, R15).
                 string? partitionFenceError = null;
                 if (request.PartitionOwnerEpoch.HasValue)
                 {
@@ -1079,6 +1110,8 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                         tx,
                         request.PartitionId,
                         request.PartitionOwnerEpoch.Value,
+                        nowTicks,
+                        requireActiveForClaim: false,
                         token).ConfigureAwait(false);
                 }
 
@@ -2548,23 +2581,63 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
         SqliteTransaction tx,
         PartitionId partitionId,
         long expectedOwnerEpoch,
+        long nowTicks,
+        bool requireActiveForClaim,
         CancellationToken ct)
     {
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT owner_epoch FROM cluster_partition WHERE partition_id = @partId;";
+        cmd.CommandText =
+            """
+            SELECT owner_id, owner_epoch, lease_until_utc, phase
+            FROM cluster_partition
+            WHERE partition_id = @partId;
+            """;
         cmd.Parameters.AddWithValue("@partId", partitionId.Value);
 
-        var scalar = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-        if (scalar is null || scalar is DBNull)
+        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            return null;
+            return $"Partition {partitionId} is not registered in cluster_partition.";
         }
 
-        var actualEpoch = Convert.ToInt64(scalar, System.Globalization.CultureInfo.InvariantCulture);
-        return actualEpoch == expectedOwnerEpoch
-            ? null
-            : $"Stale partition owner epoch for partition {partitionId}: expected {actualEpoch}, got {expectedOwnerEpoch}.";
+        var ownerId = reader.IsDBNull(0) ? null : reader.GetString(0);
+        var actualEpoch = reader.GetInt64(1);
+        long? leaseUntilTicks = reader.IsDBNull(2) ? null : reader.GetInt64(2);
+        var phase = (RebalancePhase)reader.GetInt32(3);
+
+        if (string.IsNullOrEmpty(ownerId))
+        {
+            return $"Partition {partitionId} has no active owner.";
+        }
+
+        if (actualEpoch != expectedOwnerEpoch)
+        {
+            return $"Stale partition owner epoch for partition {partitionId}: expected {actualEpoch}, got {expectedOwnerEpoch}.";
+        }
+
+        if (!leaseUntilTicks.HasValue || leaseUntilTicks.Value <= nowTicks)
+        {
+            return $"Partition {partitionId} lease is missing or expired at epoch {actualEpoch}.";
+        }
+
+        if (phase is RebalancePhase.Expired or RebalancePhase.Fenced)
+        {
+            return $"Partition {partitionId} is fenced in phase '{phase}'.";
+        }
+
+        if (requireActiveForClaim && phase != RebalancePhase.Active)
+        {
+            return $"Partition {partitionId} is in phase '{phase}' and cannot accept new task claims.";
+        }
+
+        if (!requireActiveForClaim &&
+            phase is RebalancePhase.Checkpointed or RebalancePhase.OwnerTransferred or RebalancePhase.Recovering)
+        {
+            return $"Partition {partitionId} is in phase '{phase}' and cannot accept commits until Active.";
+        }
+
+        return null;
     }
 
     private static async ValueTask<FrontierProgressSnapshot> ReadProgressInTransactionAsync(

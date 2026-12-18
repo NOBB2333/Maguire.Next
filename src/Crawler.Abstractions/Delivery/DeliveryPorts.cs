@@ -29,6 +29,17 @@ public interface IOutboxClaimStore : IOutboxStore
         CancellationToken ct = default);
 
     /// <summary>
+    /// Atomically claims up to <paramref name="maxCount"/> due pending outbox events restricted to <paramref name="topic"/>
+    /// for <paramref name="claimLease"/>, returning each message paired with its monotonic
+    /// <see cref="ClaimedOutboxMessage.ClaimEpoch"/> fencing token without locking or starving unrelated topics.
+    /// </summary>
+    ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        string topic,
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Records a delivery failure and schedules bounded backoff retry strictly when the stored <c>claim_epoch</c>
     /// still matches <paramref name="expectedClaimEpoch"/> (rejects stale/expired dispatchers).
     /// </summary>

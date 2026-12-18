@@ -640,8 +640,9 @@ public sealed class MessagingAndRedisIntegrationTests(
         var pgOpts = new PostgresPersistenceOptions { ConnectionString = isolatedConnectionString };
         await using var frontier = new PostgresFrontierStore(pgOpts);
         var appliedMigrations = await frontier.MigrateAsync();
-        Assert.Equal(6, appliedMigrations.Count);
+        Assert.Equal(7, appliedMigrations.Count);
         Assert.Contains(PostgresMigrationRunner.IncrementalAndDeliverySchemaVersion, appliedMigrations);
+        Assert.Contains(PostgresMigrationRunner.ClusterCoordinationSchemaVersion, appliedMigrations);
         Assert.Empty(await frontier.MigrateAsync());
 
         var incStore = frontier.CreateIncrementalStateStore();

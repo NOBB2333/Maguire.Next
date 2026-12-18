@@ -1063,9 +1063,14 @@ public sealed class PostgresFrontierIntegrationTests(PostgresContainerFixture fi
             await rawConn.OpenAsync();
             await using var cmd = new NpgsqlCommand(
                 """
-                INSERT INTO cluster.partition (partition_id, route_version, shard_id, owner_id, owner_epoch, status)
-                VALUES (21, 1, 'shard-0', 'w1', 9, 'active')
-                ON CONFLICT (partition_id) DO UPDATE SET owner_epoch = 9;
+                INSERT INTO cluster.partition (partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until, phase, status)
+                VALUES (21, 1, 'shard-0', 'w1', 9, clock_timestamp() + interval '5 minutes', 0, 'Active')
+                ON CONFLICT (partition_id) DO UPDATE SET
+                    owner_id = 'w1',
+                    owner_epoch = 9,
+                    lease_until = clock_timestamp() + interval '5 minutes',
+                    phase = 0,
+                    status = 'Active';
                 """,
                 rawConn);
             await cmd.ExecuteNonQueryAsync();

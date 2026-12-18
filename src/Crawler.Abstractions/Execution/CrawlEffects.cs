@@ -23,6 +23,7 @@ public sealed class ResultEmission
         ResultKey = IdentifierValidation.ValidateStringId(resultKey, nameof(resultKey), 256);
         SchemaName = IdentifierValidation.ValidateStringId(schemaName, nameof(schemaName), 256);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(schemaVersion);
+        SchemaVersion = schemaVersion;
         _payloadUtf8 = payloadUtf8.IsEmpty ? [] : payloadUtf8.ToArray();
         BusinessKey = string.IsNullOrWhiteSpace(businessKey) ? null : businessKey.Trim();
         ContentHash = string.IsNullOrWhiteSpace(contentHash) ? null : contentHash.Trim();

@@ -121,7 +121,25 @@ public sealed class InMemoryOutboxStore : IOutboxClaimStore
     public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
         TimeSpan claimLease,
         int maxCount,
+        CancellationToken ct = default) =>
+        ClaimPendingBatchFencedCoreAsync(topic: null, claimLease, maxCount, ct);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedAsync(
+        string topic,
+        TimeSpan claimLease,
+        int maxCount,
         CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(topic);
+        return ClaimPendingBatchFencedCoreAsync(topic, claimLease, maxCount, ct);
+    }
+
+    private ValueTask<IReadOnlyList<ClaimedOutboxMessage>> ClaimPendingBatchFencedCoreAsync(
+        string? topic,
+        TimeSpan claimLease,
+        int maxCount,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (claimLease <= TimeSpan.Zero)
@@ -138,6 +156,7 @@ public sealed class InMemoryOutboxStore : IOutboxClaimStore
         {
             var due = _records.Values
                 .Where(r => r.Status == OutboxStatus.Pending &&
+                            (topic is null || string.Equals(r.Topic, topic, StringComparison.Ordinal)) &&
                             r.NextAttemptAtUtc <= now &&
                             (!r.ClaimedUntilUtc.HasValue || r.ClaimedUntilUtc.Value <= now))
                 .OrderBy(static r => r.NextAttemptAtUtc)

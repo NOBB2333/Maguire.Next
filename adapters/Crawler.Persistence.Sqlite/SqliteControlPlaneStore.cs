@@ -1216,7 +1216,7 @@ public sealed class SqliteControlPlaneStore : IControlPlaneStore, IDisposable
                 cmd.Parameters.AddWithValue("@incarnation", worker.Incarnation);
                 cmd.Parameters.AddWithValue("@zone", worker.Zone);
                 cmd.Parameters.AddWithValue("@caps", JsonSerializer.Serialize(worker.Capabilities));
-                cmd.Parameters.AddWithValue("@plugins", JsonSerializer.Serialize(worker.PluginVersions));
+                cmd.Parameters.AddWithValue("@plugins", SerializePluginVersions(worker.PluginVersions));
                 cmd.Parameters.AddWithValue("@state", (int)worker.State);
                 cmd.Parameters.AddWithValue("@lastSeen", worker.LastSeenUtc.UtcTicks);
                 cmd.Parameters.AddWithValue("@seq", worker.TelemetrySequence);
@@ -1329,14 +1329,15 @@ public sealed class SqliteControlPlaneStore : IControlPlaneStore, IDisposable
         return _context.ExecuteWriteAsync(
             async (conn, tx, token) =>
             {
+                var nowTicks = _timeProvider.GetUtcNow().UtcTicks;
                 await using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText =
                     """
                     INSERT INTO cluster_partition (
-                        partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until_utc, phase
+                        partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until_utc, phase, status, updated_at_utc
                     ) VALUES (
-                        @partId, @routeVer, @shardId, @ownerId, @ownerEpoch, @leaseUntil, @phase
+                        @partId, @routeVer, @shardId, @ownerId, @ownerEpoch, @leaseUntil, @phase, @status, @now
                     )
                     ON CONFLICT (partition_id) DO UPDATE
                     SET route_version = excluded.route_version,
@@ -1344,7 +1345,9 @@ public sealed class SqliteControlPlaneStore : IControlPlaneStore, IDisposable
                         owner_id = excluded.owner_id,
                         owner_epoch = excluded.owner_epoch,
                         lease_until_utc = excluded.lease_until_utc,
-                        phase = excluded.phase;
+                        phase = excluded.phase,
+                        status = excluded.status,
+                        updated_at_utc = excluded.updated_at_utc;
                     """;
                 cmd.Parameters.AddWithValue("@partId", partition.PartitionId.Value);
                 cmd.Parameters.AddWithValue("@routeVer", partition.RouteVersion);
@@ -1353,6 +1356,8 @@ public sealed class SqliteControlPlaneStore : IControlPlaneStore, IDisposable
                 cmd.Parameters.AddWithValue("@ownerEpoch", partition.OwnerEpoch);
                 cmd.Parameters.AddWithValue("@leaseUntil", partition.LeaseUntilUtc.HasValue ? partition.LeaseUntilUtc.Value.UtcTicks : DBNull.Value);
                 cmd.Parameters.AddWithValue("@phase", (int)partition.Phase);
+                cmd.Parameters.AddWithValue("@status", partition.Phase.ToString());
+                cmd.Parameters.AddWithValue("@now", nowTicks);
                 await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             },
             ct);
@@ -1498,9 +1503,119 @@ public sealed class SqliteControlPlaneStore : IControlPlaneStore, IDisposable
         Role: reader.GetString(3),
         Zone: reader.GetString(4),
         Capabilities: ParseStringList(reader.GetString(5)),
-        PluginVersions: ParseStringList(reader.GetString(6)),
+        PluginVersions: ParsePluginVersionList(reader.GetString(6)),
         LastSeenUtc: new DateTimeOffset(reader.GetInt64(7), TimeSpan.Zero),
         TelemetrySequence: reader.GetInt64(8));
+
+    private static string SerializePluginVersions(IReadOnlyList<string> plugins)
+    {
+        if (plugins is null || plugins.Count == 0)
+        {
+            return "[]";
+        }
+
+        var entries = new List<object>(plugins.Count);
+        foreach (var raw in plugins)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var atIdx = raw.IndexOf('@', StringComparison.Ordinal);
+            if (atIdx > 0 && atIdx < raw.Length - 1)
+            {
+                var pkgId = raw[..atIdx];
+                var rest = raw[(atIdx + 1)..];
+                var hashIdx = rest.IndexOf('#', StringComparison.Ordinal);
+                if (hashIdx > 0 && hashIdx < rest.Length - 1)
+                {
+                    entries.Add(new
+                    {
+                        packageId = pkgId,
+                        version = rest[..hashIdx],
+                        contentHash = rest[(hashIdx + 1)..],
+                    });
+                }
+                else
+                {
+                    entries.Add(new
+                    {
+                        packageId = pkgId,
+                        version = rest,
+                        contentHash = string.Empty,
+                    });
+                }
+            }
+            else
+            {
+                entries.Add(raw);
+            }
+        }
+
+        return JsonSerializer.Serialize(entries);
+    }
+
+    private static string[] ParsePluginVersionList(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json == "[]")
+        {
+            return [];
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var list = new List<string>();
+            foreach (var elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind == JsonValueKind.String)
+                {
+                    var s = elem.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                    {
+                        list.Add(s);
+                    }
+                }
+                else if (elem.ValueKind == JsonValueKind.Object)
+                {
+                    var pkg = TryGetStringProp(elem, "packageId", "PackageId");
+                    var ver = TryGetStringProp(elem, "version", "Version");
+                    var hash = TryGetStringProp(elem, "contentHash", "ContentHash");
+                    if (!string.IsNullOrWhiteSpace(pkg) && !string.IsNullOrWhiteSpace(ver))
+                    {
+                        list.Add(!string.IsNullOrWhiteSpace(hash) ? $"{pkg}@{ver}#{hash}" : $"{pkg}@{ver}");
+                    }
+                }
+            }
+
+            return list.ToArray();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static string? TryGetStringProp(JsonElement obj, string camelName, string pascalName)
+    {
+        if (obj.TryGetProperty(camelName, out var p) && p.ValueKind == JsonValueKind.String)
+        {
+            return p.GetString();
+        }
+
+        if (obj.TryGetProperty(pascalName, out p) && p.ValueKind == JsonValueKind.String)
+        {
+            return p.GetString();
+        }
+
+        return null;
+    }
 
     private static string[] ParseStringList(string json)
     {

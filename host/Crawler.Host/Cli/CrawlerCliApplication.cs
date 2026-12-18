@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Crawler.Abstractions.Cluster;
 using Crawler.Abstractions.ControlPlane;
 using Crawler.Abstractions.Execution;
 using Crawler.Abstractions.Identifiers;
@@ -236,12 +237,15 @@ public static partial class CrawlerCliApplication
             var controlStore = frontierStore.CreateControlPlaneStore();
             var quotaAuthority = frontierStore.CreateQuotaGrantAuthority();
             var planStore = frontierStore.CreateSchedulePlanStore();
+            var clusterStore = frontierStore.CreateClusterStateStore();
 
             builder.Services.AddSingleton(_ => frontierStore);
             builder.Services.AddSingleton<IFrontierStore>(sp => sp.GetRequiredService<SqliteFrontierStore>());
             builder.Services.AddSingleton<IControlPlaneStore>(controlStore);
             builder.Services.AddSingleton<IQuotaGrantAuthority>(quotaAuthority);
             builder.Services.AddSingleton<ISchedulePlanStore>(planStore);
+            builder.Services.AddSingleton<IClusterStateStore>(clusterStore);
+            builder.Services.AddSingleton<IClusterCoordinator>(clusterStore);
         }
         else
         {
@@ -257,12 +261,15 @@ public static partial class CrawlerCliApplication
             var controlStore = frontierStore.CreateControlPlaneStore();
             var quotaAuthority = frontierStore.CreateQuotaGrantAuthority();
             var planStore = frontierStore.CreateSchedulePlanStore();
+            var clusterStore = frontierStore.CreateClusterStateStore();
 
             builder.Services.AddSingleton(_ => frontierStore);
             builder.Services.AddSingleton<IFrontierStore>(sp => sp.GetRequiredService<PostgresFrontierStore>());
             builder.Services.AddSingleton<IControlPlaneStore>(controlStore);
             builder.Services.AddSingleton<IQuotaGrantAuthority>(quotaAuthority);
             builder.Services.AddSingleton<ISchedulePlanStore>(planStore);
+            builder.Services.AddSingleton<IClusterStateStore>(clusterStore);
+            builder.Services.AddSingleton<IClusterCoordinator>(clusterStore);
         }
 
         builder.Services.AddCrawlerVerticalSlice(slice =>

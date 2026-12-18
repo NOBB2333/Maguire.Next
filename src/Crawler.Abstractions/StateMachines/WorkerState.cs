@@ -40,6 +40,7 @@ public static class WorkerStateMachine
     public static bool CanTransition(WorkerState from, WorkerState to) => (from, to) switch
     {
         (WorkerState.Joining, WorkerState.Active) => true,
+        (WorkerState.Joining, WorkerState.Draining) => true,
         (WorkerState.Joining, WorkerState.Offline) => true,
         (WorkerState.Joining, WorkerState.Expired) => true,
 

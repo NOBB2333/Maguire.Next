@@ -1249,7 +1249,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         cmd.Parameters.AddWithValue("@incarnation", worker.Incarnation);
         cmd.Parameters.AddWithValue("@zone", worker.Zone);
         cmd.Parameters.AddWithValue("@caps", JsonSerializer.Serialize(worker.Capabilities));
-        cmd.Parameters.AddWithValue("@plugins", JsonSerializer.Serialize(worker.PluginVersions));
+        cmd.Parameters.AddWithValue("@plugins", SerializePluginVersions(worker.PluginVersions));
         cmd.Parameters.AddWithValue("@state", (short)worker.State);
         cmd.Parameters.AddWithValue("@lastSeen", worker.LastSeenUtc);
         cmd.Parameters.AddWithValue("@seq", worker.TelemetrySequence);
@@ -1341,9 +1341,9 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         await using var cmd = new NpgsqlCommand(
             """
             INSERT INTO cluster.partition (
-                partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until, status
+                partition_id, route_version, shard_id, owner_id, owner_epoch, lease_until, phase, status, updated_at
             ) VALUES (
-                @partId, @routeVer, @shardId, @ownerId, @ownerEpoch, @leaseUntil, @status
+                @partId, @routeVer, @shardId, @ownerId, @ownerEpoch, @leaseUntil, @phase, @status, clock_timestamp()
             )
             ON CONFLICT (partition_id) DO UPDATE
             SET route_version = EXCLUDED.route_version,
@@ -1351,7 +1351,9 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
                 owner_id = EXCLUDED.owner_id,
                 owner_epoch = EXCLUDED.owner_epoch,
                 lease_until = EXCLUDED.lease_until,
-                status = EXCLUDED.status;
+                phase = EXCLUDED.phase,
+                status = EXCLUDED.status,
+                updated_at = clock_timestamp();
             """,
             conn);
         cmd.CommandTimeout = _options.CommandTimeoutSeconds;
@@ -1367,6 +1369,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         {
             Value = partition.LeaseUntilUtc.HasValue ? partition.LeaseUntilUtc.Value : DBNull.Value,
         });
+        cmd.Parameters.AddWithValue("@phase", (short)partition.Phase);
         cmd.Parameters.AddWithValue("@status", partition.Phase.ToString());
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
@@ -1377,7 +1380,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         await using var conn = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var cmd = new NpgsqlCommand(
             """
-            SELECT partition_id, shard_id, route_version, owner_id, owner_epoch, lease_until, status
+            SELECT partition_id, shard_id, route_version, owner_id, owner_epoch, lease_until, phase, status
             FROM cluster.partition
             ORDER BY partition_id ASC;
             """,
@@ -1388,10 +1391,21 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            var statusStr = reader.GetString(6);
-            var phase = Enum.TryParse<RebalancePhase>(statusStr, ignoreCase: true, out var parsed)
-                ? parsed
-                : RebalancePhase.Active;
+            var phaseCode = reader.GetInt16(6);
+            var statusStr = reader.GetString(7);
+            RebalancePhase phase;
+            if (Enum.IsDefined((RebalancePhase)phaseCode))
+            {
+                phase = (RebalancePhase)phaseCode;
+            }
+            else if (Enum.TryParse<RebalancePhase>(statusStr, ignoreCase: true, out var parsed))
+            {
+                phase = parsed;
+            }
+            else
+            {
+                phase = RebalancePhase.Active;
+            }
 
             rows.Add(new PartitionOwnershipView(
                 new PartitionId(reader.GetInt32(0)),
@@ -1526,9 +1540,119 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IAsyncDispos
         Role: reader.GetString(3),
         Zone: reader.GetString(4),
         Capabilities: ParseStringList(reader.GetString(5)),
-        PluginVersions: ParseStringList(reader.GetString(6)),
+        PluginVersions: ParsePluginVersionList(reader.GetString(6)),
         LastSeenUtc: reader.GetFieldValue<DateTimeOffset>(7),
         TelemetrySequence: reader.GetInt64(8));
+
+    private static string SerializePluginVersions(IReadOnlyList<string> plugins)
+    {
+        if (plugins is null || plugins.Count == 0)
+        {
+            return "[]";
+        }
+
+        var entries = new List<object>(plugins.Count);
+        foreach (var raw in plugins)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var atIdx = raw.IndexOf('@', StringComparison.Ordinal);
+            if (atIdx > 0 && atIdx < raw.Length - 1)
+            {
+                var pkgId = raw[..atIdx];
+                var rest = raw[(atIdx + 1)..];
+                var hashIdx = rest.IndexOf('#', StringComparison.Ordinal);
+                if (hashIdx > 0 && hashIdx < rest.Length - 1)
+                {
+                    entries.Add(new
+                    {
+                        packageId = pkgId,
+                        version = rest[..hashIdx],
+                        contentHash = rest[(hashIdx + 1)..],
+                    });
+                }
+                else
+                {
+                    entries.Add(new
+                    {
+                        packageId = pkgId,
+                        version = rest,
+                        contentHash = string.Empty,
+                    });
+                }
+            }
+            else
+            {
+                entries.Add(raw);
+            }
+        }
+
+        return JsonSerializer.Serialize(entries);
+    }
+
+    private static string[] ParsePluginVersionList(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json == "[]")
+        {
+            return [];
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+
+            var list = new List<string>();
+            foreach (var elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind == JsonValueKind.String)
+                {
+                    var s = elem.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                    {
+                        list.Add(s);
+                    }
+                }
+                else if (elem.ValueKind == JsonValueKind.Object)
+                {
+                    var pkg = TryGetStringProp(elem, "packageId", "PackageId");
+                    var ver = TryGetStringProp(elem, "version", "Version");
+                    var hash = TryGetStringProp(elem, "contentHash", "ContentHash");
+                    if (!string.IsNullOrWhiteSpace(pkg) && !string.IsNullOrWhiteSpace(ver))
+                    {
+                        list.Add(!string.IsNullOrWhiteSpace(hash) ? $"{pkg}@{ver}#{hash}" : $"{pkg}@{ver}");
+                    }
+                }
+            }
+
+            return list.ToArray();
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static string? TryGetStringProp(JsonElement obj, string camelName, string pascalName)
+    {
+        if (obj.TryGetProperty(camelName, out var p) && p.ValueKind == JsonValueKind.String)
+        {
+            return p.GetString();
+        }
+
+        if (obj.TryGetProperty(pascalName, out p) && p.ValueKind == JsonValueKind.String)
+        {
+            return p.GetString();
+        }
+
+        return null;
+    }
 
     private static string[] ParseStringList(string json)
     {
