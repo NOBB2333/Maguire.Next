@@ -64,6 +64,39 @@ public enum ResourceKind
 
     /// <summary>Network/storage sustained bandwidth budget in bytes per second.</summary>
     BandwidthBytesPerSec = 7,
+
+    /// <summary>Active claimed task concurrency credit held per leased/running task (Design 08 §4.2).</summary>
+    ActiveTaskCredit = 8,
+
+    /// <summary>Dedicated response parsing stage execution slot (Design 08 §1, §4.2).</summary>
+    ParseSlot = 9,
+
+    /// <summary>Local temporary disk staging/spool byte budget (Design 08 §4.2).</summary>
+    DiskStagingBytes = 10,
+}
+
+/// <summary>
+/// Lifecycle state of an authoritative distributed quota grant (Design 08 §4.1, TECHNICAL-SPEC.md §12.3.4).
+/// </summary>
+public enum QuotaGrantState
+{
+    /// <summary>Grant is active and occupying concurrency capacity (or issued as an active rate grant).</summary>
+    Active = 0,
+
+    /// <summary>Concurrency grant has been idempotently released back to available capacity.</summary>
+    Released = 1,
+
+    /// <summary>
+    /// Owning worker disconnected or crashed; concurrency capacity remains safely frozen until
+    /// an explicit stop boundary is proven via confirmation (Design 08 §4.1).
+    /// </summary>
+    Frozen = 2,
+
+    /// <summary>Previously frozen concurrency grant confirmed stopped and safely reclaimed.</summary>
+    ConfirmedStopped = 3,
+
+    /// <summary>Rate grant whose window has expired (consumed rate tokens are never refunded).</summary>
+    ExpiredRateWindow = 4,
 }
 
 /// <summary>

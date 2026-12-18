@@ -68,6 +68,14 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public IIdRangeAuthority CreateIdRangeAuthority() =>
         new PostgresIdRangeAuthority(_dataSource, _options.CommandTimeoutSeconds);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresQuotaGrantAuthority"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresQuotaGrantAuthority CreateQuotaGrantAuthority() =>
+        new(_options, _dataSource);
+
+    /// <summary>Creates a shared-pool <see cref="PostgresSchedulePlanStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresSchedulePlanStore CreateSchedulePlanStore() =>
+        new(_options, _dataSource);
+
     /// <summary>Runs advisory-lock guarded PostgreSQL schema migrations using this store's connection pool.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new PostgresMigrationRunner(_options, _dataSource).MigrateAsync(ct);

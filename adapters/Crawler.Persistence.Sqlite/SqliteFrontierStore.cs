@@ -51,6 +51,14 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public IIdRangeAuthority CreateIdRangeAuthority() =>
         new SqliteIdRangeAuthority(_context, ownsContext: false, _timeProvider);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteQuotaGrantAuthority"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteQuotaGrantAuthority CreateQuotaGrantAuthority() =>
+        new(_context, ownsContext: false, _timeProvider);
+
+    /// <summary>Creates a shared-gate <see cref="SqliteSchedulePlanStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteSchedulePlanStore CreateSchedulePlanStore() =>
+        new(_context, ownsContext: false, _timeProvider);
+
     /// <summary>Applies SQLite WAL PRAGMAs and idempotent schema migrations using this store's serialized write gate.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new SqliteMigrationRunner(_context).MigrateAsync(ct);

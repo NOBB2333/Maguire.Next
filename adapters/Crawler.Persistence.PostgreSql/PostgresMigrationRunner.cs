@@ -12,6 +12,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the initial V001 migration.</summary>
     public const string InitialSchemaVersion = "V001_InitialSchema";
 
+    /// <summary>Gets the version identifier of the additive V002 scheduling, quota authority, and trigger occurrence migration.</summary>
+    public const string SchedulingSchemaVersion = "V002_SchedulingQuotaAndTriggers";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -102,6 +105,23 @@ public sealed class PostgresMigrationRunner
                     await recordCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(InitialSchemaVersion);
+                }
+
+                var v002Exists = await IsMigrationAppliedAsync(conn, tx, SchedulingSchemaVersion, ct).ConfigureAwait(false);
+                if (!v002Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V002SchedulingSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV002Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV002Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV002Cmd.Parameters.AddWithValue("@v", SchedulingSchemaVersion);
+                    recordV002Cmd.Parameters.AddWithValue("@d", "Additive V002 cluster.resource_policy, quota_grant extensions, runtime.plan extensions, and runtime.trigger_occurrence");
+                    await recordV002Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(SchedulingSchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -532,5 +552,82 @@ public sealed class PostgresMigrationRunner
             enabled BOOLEAN NOT NULL DEFAULT TRUE,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         );
+        """;
+
+    private const string V002SchedulingSchemaSql =
+        """
+        CREATE TABLE IF NOT EXISTS cluster.resource_policy (
+            scope_kind SMALLINT NOT NULL,
+            scope_id TEXT NOT NULL,
+            resource_kind SMALLINT NOT NULL,
+            limit_value BIGINT NOT NULL CHECK (limit_value >= 0),
+            burst_capacity BIGINT NOT NULL DEFAULT 0 CHECK (burst_capacity >= 0),
+            window_seconds INTEGER NOT NULL DEFAULT 1 CHECK (window_seconds >= 0),
+            revision BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
+            enforcement_state SMALLINT NOT NULL DEFAULT 0,
+            is_inherited_default BOOLEAN NOT NULL DEFAULT FALSE,
+            in_flight BIGINT NOT NULL DEFAULT 0 CHECK (in_flight >= 0),
+            frozen_in_flight BIGINT NOT NULL DEFAULT 0 CHECK (frozen_in_flight >= 0),
+            total_granted BIGINT NOT NULL DEFAULT 0 CHECK (total_granted >= 0),
+            tokens DOUBLE PRECISION NOT NULL DEFAULT 0,
+            last_refill_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (scope_kind, scope_id, resource_kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster.resource_policy_meta (
+            meta_key SMALLINT PRIMARY KEY CHECK (meta_key = 1),
+            catalog_version BIGINT NOT NULL DEFAULT 0 CHECK (catalog_version >= 0),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+        );
+
+        INSERT INTO cluster.resource_policy_meta (meta_key, catalog_version, updated_at)
+        VALUES (1, 0, clock_timestamp())
+        ON CONFLICT (meta_key) DO NOTHING;
+
+        ALTER TABLE cluster.quota_grant
+            ADD COLUMN IF NOT EXISTS scope_keys_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS granted_qty BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS returned_qty BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS state SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_quota_grant_worker_state
+            ON cluster.quota_grant (worker_id, worker_incarnation, state);
+
+        ALTER TABLE runtime.plan
+            ADD COLUMN IF NOT EXISTS schedule_kind SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS interval_seconds DOUBLE PRECISION NULL,
+            ADD COLUMN IF NOT EXISTS solution_id TEXT NOT NULL DEFAULT 'default',
+            ADD COLUMN IF NOT EXISTS spider_version_hash TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS package_id TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS package_version TEXT NOT NULL DEFAULT '1.0.0',
+            ADD COLUMN IF NOT EXISTS excluded_dates_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            ADD COLUMN IF NOT EXISTS next_fire_utc TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS last_fire_utc TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS one_shot_at_utc TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS active_run_id TEXT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_plan_due
+            ON runtime.plan (enabled, next_fire_utc)
+            WHERE enabled = TRUE AND next_fire_utc IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS runtime.trigger_occurrence (
+            plan_id TEXT NOT NULL REFERENCES runtime.plan(plan_id),
+            scheduled_fire_utc TIMESTAMPTZ NOT NULL,
+            occurrence_seq BIGINT GENERATED ALWAYS AS IDENTITY,
+            run_id TEXT NULL REFERENCES runtime.run(run_id),
+            schedule_revision BIGINT NOT NULL,
+            claimed_by TEXT NOT NULL,
+            claimed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (plan_id, scheduled_fire_utc)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_trigger_occurrence_run
+            ON runtime.trigger_occurrence (run_id)
+            WHERE run_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_runtime_trigger_occurrence_plan_seq
+            ON runtime.trigger_occurrence (plan_id, occurrence_seq);
         """;
 }

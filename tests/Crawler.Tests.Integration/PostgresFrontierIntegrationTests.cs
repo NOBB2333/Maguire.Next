@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Crawler.Abstractions.Execution;
@@ -90,9 +92,12 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
 
     private static async Task<(string ContainerId, string ConnectionString)> StartEphemeralPostgresViaDockerCliAsync()
     {
+        // Allocate a guaranteed-free Windows host loopback port outside Hyper-V/WinNAT excluded port ranges
+        // (avoids WSL2 docker-proxy auto-allocating into Windows excludedportrange blocks such as 32816-32915).
+        var hostPort = AllocateFreeHostLoopbackPort();
         var runOut = await RunDockerCliAsync([
             "run", "-d", "--rm",
-            "-p", "127.0.0.1:0:5432",
+            "-p", string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{hostPort}:5432"),
             "-e", $"POSTGRES_DB={DatabaseName}",
             "-e", $"POSTGRES_USER={Username}",
             "-e", $"POSTGRES_PASSWORD={Password}",
@@ -157,6 +162,13 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
 
             throw;
         }
+    }
+
+    private static int AllocateFreeHostLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     private static int ParseMappedPort(string dockerPortOutput)
@@ -275,9 +287,13 @@ public sealed class PostgresFrontierIntegrationTests(PostgresContainerFixture fi
             .ToArray();
 
         var results = await Task.WhenAll(migrationTasks);
-        // At most one caller applies V001 on a fresh DB (0 if an earlier test already migrated).
-        var appliedCount = results.Sum(static r => r.Count);
-        Assert.True(appliedCount <= 1, $"Expected <= 1 V001 migration application across 10 concurrent nodes, got {appliedCount}.");
+        // At most one caller applies any pending migration on a fresh DB, and each version applies at most once (V001 + V002).
+        var callersThatApplied = results.Count(static r => r.Count > 0);
+        var v001Applied = results.SelectMany(static r => r).Count(static v => v == PostgresMigrationRunner.InitialSchemaVersion);
+        var v002Applied = results.SelectMany(static r => r).Count(static v => v == PostgresMigrationRunner.SchedulingSchemaVersion);
+        Assert.True(callersThatApplied <= 1, $"Expected <= 1 winning migration runner across 10 concurrent nodes, got {callersThatApplied}.");
+        Assert.True(v001Applied <= 1, $"Expected <= 1 V001 migration application across 10 concurrent nodes, got {v001Applied}.");
+        Assert.True(v002Applied <= 1, $"Expected <= 1 V002 migration application across 10 concurrent nodes, got {v002Applied}.");
 
         // Verify all 5 TECHNICAL-SPEC.md §13.2 schemas and migration row exist.
         await using var conn = new NpgsqlConnection(_fixture.ConnectionString);

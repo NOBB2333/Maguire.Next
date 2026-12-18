@@ -328,7 +328,7 @@ public sealed class WorkloadServerApp : IAsyncDisposable
                 cookies[kvp.Key] = kvp.Value;
             }
 
-            telemetry.BeginRequest(
+            var trackedDims = telemetry.BeginTrackedRequest(
                 context.Request.Method,
                 path,
                 options.TimeProvider.GetUtcNow(),
@@ -340,7 +340,7 @@ public sealed class WorkloadServerApp : IAsyncDisposable
             }
             finally
             {
-                telemetry.EndRequest();
+                telemetry.EndTrackedRequest(trackedDims);
             }
         });
 

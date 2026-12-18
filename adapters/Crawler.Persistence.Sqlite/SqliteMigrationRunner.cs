@@ -11,6 +11,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the initial V001 schema migration.</summary>
     public const string InitialSchemaVersion = "V001_InitialSchema";
 
+    /// <summary>Gets the identifier of the additive V002 scheduling, quota authority, and trigger occurrence migration.</summary>
+    public const string SchedulingSchemaVersion = "V002_SchedulingQuotaAndTriggers";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -93,6 +96,24 @@ public sealed class SqliteMigrationRunner
                     await insertMigration.ExecuteNonQueryAsync(token).ConfigureAwait(false);
 
                     applied.Add(InitialSchemaVersion);
+                }
+
+                var v002Applied = await IsMigrationAppliedAsync(conn, tx, SchedulingSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v002Applied)
+                {
+                    await ExecuteSqlAsync(conn, tx, V002SchedulingSchemaSql, token).ConfigureAwait(false);
+
+                    await using var insertV002 = conn.CreateCommand();
+                    insertV002.Transaction = tx;
+                    insertV002.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV002.Parameters.AddWithValue("@v", SchedulingSchemaVersion);
+                    insertV002.Parameters.AddWithValue("@d", "Additive V002 cluster_resource_policy, quota_grant extensions, runtime_plan extensions, and runtime_trigger_occurrence");
+                    insertV002.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV002.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(SchedulingSchemaVersion);
                 }
             },
             ct).ConfigureAwait(false);
@@ -396,5 +417,79 @@ public sealed class SqliteMigrationRunner
             created_at_utc INTEGER NOT NULL,
             completed_at_utc INTEGER NULL
         );
+        """;
+
+    private const string V002SchedulingSchemaSql =
+        """
+        CREATE TABLE IF NOT EXISTS cluster_resource_policy (
+            scope_kind INTEGER NOT NULL,
+            scope_id TEXT NOT NULL,
+            resource_kind INTEGER NOT NULL,
+            limit_value INTEGER NOT NULL CHECK (limit_value >= 0),
+            burst_capacity INTEGER NOT NULL DEFAULT 0 CHECK (burst_capacity >= 0),
+            window_seconds INTEGER NOT NULL DEFAULT 1 CHECK (window_seconds >= 0),
+            revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+            enforcement_state INTEGER NOT NULL DEFAULT 0,
+            is_inherited_default INTEGER NOT NULL DEFAULT 0,
+            in_flight INTEGER NOT NULL DEFAULT 0 CHECK (in_flight >= 0),
+            frozen_in_flight INTEGER NOT NULL DEFAULT 0 CHECK (frozen_in_flight >= 0),
+            total_granted INTEGER NOT NULL DEFAULT 0 CHECK (total_granted >= 0),
+            tokens REAL NOT NULL DEFAULT 0,
+            last_refill_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (scope_kind, scope_id, resource_kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS cluster_resource_policy_meta (
+            meta_key INTEGER PRIMARY KEY CHECK (meta_key = 1),
+            catalog_version INTEGER NOT NULL DEFAULT 0 CHECK (catalog_version >= 0),
+            updated_at_utc INTEGER NOT NULL DEFAULT 0
+        );
+
+        INSERT OR IGNORE INTO cluster_resource_policy_meta (meta_key, catalog_version, updated_at_utc)
+        VALUES (1, 0, 0);
+
+        ALTER TABLE cluster_quota_grant ADD COLUMN scope_keys_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE cluster_quota_grant ADD COLUMN granted_qty INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE cluster_quota_grant ADD COLUMN returned_qty INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE cluster_quota_grant ADD COLUMN state INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE cluster_quota_grant ADD COLUMN created_at_utc INTEGER NOT NULL DEFAULT 0;
+
+        CREATE INDEX IF NOT EXISTS ix_cluster_quota_grant_worker_state
+            ON cluster_quota_grant (worker_id, worker_incarnation, state);
+
+        ALTER TABLE runtime_plan ADD COLUMN schedule_kind INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE runtime_plan ADD COLUMN interval_seconds REAL NULL;
+        ALTER TABLE runtime_plan ADD COLUMN solution_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE runtime_plan ADD COLUMN spider_version_hash TEXT NOT NULL DEFAULT '';
+        ALTER TABLE runtime_plan ADD COLUMN package_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE runtime_plan ADD COLUMN package_version TEXT NOT NULL DEFAULT '1.0.0';
+        ALTER TABLE runtime_plan ADD COLUMN excluded_dates_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE runtime_plan ADD COLUMN next_fire_utc INTEGER NULL;
+        ALTER TABLE runtime_plan ADD COLUMN last_fire_utc INTEGER NULL;
+        ALTER TABLE runtime_plan ADD COLUMN one_shot_at_utc INTEGER NULL;
+        ALTER TABLE runtime_plan ADD COLUMN active_run_id TEXT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_plan_due
+            ON runtime_plan (enabled, next_fire_utc)
+            WHERE enabled = 1 AND next_fire_utc IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS runtime_trigger_occurrence (
+            plan_id TEXT NOT NULL REFERENCES runtime_plan(plan_id),
+            scheduled_fire_utc INTEGER NOT NULL,
+            occurrence_seq INTEGER NOT NULL DEFAULT 0,
+            run_id TEXT NULL REFERENCES runtime_run(run_id),
+            schedule_revision INTEGER NOT NULL,
+            claimed_by TEXT NOT NULL,
+            claimed_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (plan_id, scheduled_fire_utc)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_runtime_trigger_occurrence_run
+            ON runtime_trigger_occurrence (run_id)
+            WHERE run_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_runtime_trigger_occurrence_plan_seq
+            ON runtime_trigger_occurrence (plan_id, occurrence_seq);
         """;
 }

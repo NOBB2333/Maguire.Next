@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Crawler.Abstractions.Execution;
 using Crawler.Abstractions.Identifiers;
@@ -75,9 +77,11 @@ public sealed class FaultPostgresContainerFixture : IAsyncLifetime
 
     private static async Task<(string ContainerId, string ConnectionString)> StartEphemeralPostgresViaDockerCliAsync()
     {
+        // Allocate a guaranteed-free Windows host loopback port outside Hyper-V/WinNAT excluded port ranges.
+        var hostPort = AllocateFreeHostLoopbackPort();
         var runOut = await RunDockerCliAsync([
             "run", "-d", "--rm",
-            "-p", "127.0.0.1:0:5432",
+            "-p", string.Create(CultureInfo.InvariantCulture, $"127.0.0.1:{hostPort}:5432"),
             "-e", $"POSTGRES_DB={DatabaseName}",
             "-e", $"POSTGRES_USER={Username}",
             "-e", $"POSTGRES_PASSWORD={Password}",
@@ -142,6 +146,13 @@ public sealed class FaultPostgresContainerFixture : IAsyncLifetime
 
             throw;
         }
+    }
+
+    private static int AllocateFreeHostLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     private static int ParseMappedPort(string dockerPortOutput)
