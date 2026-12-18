@@ -26,6 +26,7 @@ public sealed class RequestBuilder
     private TimeSpan _readIdleTimeout = RequestSpec.DefaultReadIdleTimeout;
     private TimeSpan _overallDeadline = RequestSpec.DefaultOverallDeadline;
     private IdempotencyClass _idempotency = IdempotencyClass.SafeIdempotent;
+    private bool _idempotencyExplicitlySet;
     private RetryPolicy _retryPolicy = RetryPolicy.Default;
     private bool _isSigned;
 
@@ -92,6 +93,14 @@ public sealed class RequestBuilder
         }
 
         _method = normalized;
+        if (!_idempotencyExplicitlySet)
+        {
+            _idempotency = string.Equals(_method, "GET", StringComparison.Ordinal) ||
+                           string.Equals(_method, "HEAD", StringComparison.Ordinal)
+                ? IdempotencyClass.SafeIdempotent
+                : IdempotencyClass.NonIdempotent;
+        }
+
         return this;
     }
 
@@ -281,6 +290,7 @@ public sealed class RequestBuilder
     public RequestBuilder WithIdempotency(IdempotencyClass idempotency)
     {
         _idempotency = idempotency;
+        _idempotencyExplicitlySet = true;
         return this;
     }
 
@@ -356,7 +366,8 @@ public sealed class RequestBuilder
             sessionId: SessionId,
             transportId: TransportId,
             responseMode: Target.ExpectedResponseMode,
-            idempotency: _idempotency);
+            idempotency: _idempotency,
+            retryPolicy: _retryPolicy);
     }
 
     /// <summary>

@@ -51,7 +51,8 @@ public sealed record TransportContext(
     string SourceId,
     SessionId? SessionId,
     long MaxBufferedBytes,
-    string? TraceId = null);
+    string? TraceId = null,
+    bool DisableAutoRedirects = false);
 
 /// <summary>
 /// Core network/protocol transport contract (Design 02 §2).

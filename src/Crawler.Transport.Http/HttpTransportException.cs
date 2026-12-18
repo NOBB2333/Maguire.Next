@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using Crawler.Abstractions.Execution;
+using Crawler.Abstractions.Ports;
 
 namespace Crawler.Transport.Http;
 
@@ -8,7 +9,7 @@ namespace Crawler.Transport.Http;
 /// Typed transport failure carrying a normalized <see cref="ErrorCategory"/>, optional HTTP status code,
 /// and optional <c>Retry-After</c> duration (Design 02 §3, TECHNICAL-SPEC.md §5.1, §9.1).
 /// </summary>
-public sealed class HttpTransportException : Exception
+public sealed class HttpTransportException : Exception, IClassifiedCrawlerException
 {
     /// <summary>Maximum clamped <c>Retry-After</c> delay in seconds (24 hours) preventing <see cref="OverflowException"/>.</summary>
     public const long MaxRetryAfterSeconds = 86_400L;

@@ -1,5 +1,6 @@
 using Crawler.Abstractions.Execution;
 using Crawler.Abstractions.Identifiers;
+using Crawler.Abstractions.Ports;
 
 namespace Crawler.Abstractions.Resources;
 
@@ -185,6 +186,69 @@ public interface IResourcePermit : IDisposable, IAsyncDisposable
 
     /// <summary>Gets a value indicating whether this permit has already been released.</summary>
     bool IsReleased { get; }
+}
+
+/// <summary>
+/// Optional diagnostic interface implemented by <see cref="IResourcePermit"/> instances to expose admission wait metadata
+/// without altering authorization semantics (Design 04 §3, Design 11 §3).
+/// </summary>
+public interface IResourcePermitDiagnostics
+{
+    /// <summary>Gets the wait diagnostics recorded while acquiring this permit, or <see langword="null"/> if none.</summary>
+    ResourceWaitDiagnostics? WaitDiagnostics { get; }
+}
+
+/// <summary>
+/// Typed exception thrown when resource admission cannot be satisfied within configured timeout or policy limits.
+/// </summary>
+public sealed class ResourceAdmissionException : Exception, IClassifiedCrawlerException
+{
+    /// <summary>Initializes a new <see cref="ResourceAdmissionException"/>.</summary>
+    public ResourceAdmissionException()
+        : this(WaitReason.GlobalLimit, "Resource admission failed.")
+    {
+    }
+
+    /// <summary>Initializes a new <see cref="ResourceAdmissionException"/> with a message.</summary>
+    public ResourceAdmissionException(string message)
+        : this(WaitReason.GlobalLimit, message)
+    {
+    }
+
+    /// <summary>Initializes a new <see cref="ResourceAdmissionException"/> with a message and inner exception.</summary>
+    public ResourceAdmissionException(string message, Exception? innerException)
+        : this(WaitReason.GlobalLimit, message, innerException: innerException)
+    {
+    }
+
+    /// <summary>Initializes a <see cref="ResourceAdmissionException"/>.</summary>
+    public ResourceAdmissionException(
+        WaitReason primaryWaitReason,
+        string message,
+        IReadOnlyList<WaitReason>? activeConstraints = null,
+        Exception? innerException = null)
+        : base(message, innerException)
+    {
+        PrimaryWaitReason = primaryWaitReason;
+        ActiveConstraints = activeConstraints is null || activeConstraints.Count == 0
+            ? [primaryWaitReason]
+            : Array.AsReadOnly([.. activeConstraints]);
+    }
+
+    /// <summary>Gets the primary wait reason explaining why admission failed or timed out.</summary>
+    public WaitReason PrimaryWaitReason { get; }
+
+    /// <summary>Gets all constraining wait reasons active when admission failed.</summary>
+    public IReadOnlyList<WaitReason> ActiveConstraints { get; }
+
+    /// <inheritdoc />
+    public ErrorCategory Category => ErrorCategory.ResourceExhausted;
+
+    /// <inheritdoc />
+    public int? StatusCode => null;
+
+    /// <inheritdoc />
+    public TimeSpan? RetryAfter => null;
 }
 
 /// <summary>

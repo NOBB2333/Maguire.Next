@@ -306,6 +306,9 @@
           "Crawler.Abstractions": "[0.1.0, )"
         }
       },
+      "crawler.benchmarks.workloadserver": {
+        "type": "Project"
+      },
       "crawler.cluster": {
         "type": "Project",
         "dependencies": {

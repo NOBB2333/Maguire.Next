@@ -13,8 +13,12 @@ public sealed class SessionContext
     private readonly ISessionStore? _store;
     private readonly Dictionary<string, string> _cookies;
     private readonly Dictionary<string, string> _tokens;
+    private readonly Dictionary<string, string?> _mutatedCookies = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _mutatedTokens = new(StringComparer.Ordinal);
     private readonly ReadOnlyDictionary<string, string> _readOnlyCookies;
     private readonly ReadOnlyDictionary<string, string> _readOnlyTokens;
+    private readonly ReadOnlyDictionary<string, string?> _readOnlyMutatedCookies;
+    private readonly ReadOnlyDictionary<string, string?> _readOnlyMutatedTokens;
     private readonly DateTimeOffset? _expiresAtUtc;
     private long _version;
     private bool _isDirty;
@@ -77,6 +81,8 @@ public sealed class SessionContext
             : new Dictionary<string, string>(StringComparer.Ordinal);
         _readOnlyCookies = _cookies.AsReadOnly();
         _readOnlyTokens = _tokens.AsReadOnly();
+        _readOnlyMutatedCookies = _mutatedCookies.AsReadOnly();
+        _readOnlyMutatedTokens = _mutatedTokens.AsReadOnly();
         _expiresAtUtc = initialSnapshot?.ExpiresAtUtc;
         _version = initialSnapshot?.Version ?? 0;
     }
@@ -99,6 +105,12 @@ public sealed class SessionContext
     /// <summary>Gets a read-only view of current session tokens.</summary>
     public IReadOnlyDictionary<string, string> Tokens => _readOnlyTokens;
 
+    /// <summary>Gets cookies explicitly added, updated, or removed (<see langword="null"/> value) during this attempt.</summary>
+    public IReadOnlyDictionary<string, string?> MutatedCookies => _readOnlyMutatedCookies;
+
+    /// <summary>Gets tokens explicitly added, updated, or removed (<see langword="null"/> value) during this attempt.</summary>
+    public IReadOnlyDictionary<string, string?> MutatedTokens => _readOnlyMutatedTokens;
+
     /// <summary>Retrieves a cookie value by name, or <see langword="null"/> if absent.</summary>
     public string? GetCookie(string name)
     {
@@ -110,7 +122,18 @@ public sealed class SessionContext
     public void SetCookie(string name, string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        _cookies[name] = value ?? string.Empty;
+        var normalized = value ?? string.Empty;
+        _cookies[name] = normalized;
+        _mutatedCookies[name] = normalized;
+        _isDirty = true;
+    }
+
+    /// <summary>Removes a cookie from this authorization session scope.</summary>
+    public void RemoveCookie(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        _cookies.Remove(name);
+        _mutatedCookies[name] = null;
         _isDirty = true;
     }
 
@@ -125,7 +148,18 @@ public sealed class SessionContext
     public void SetToken(string name, string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        _tokens[name] = value ?? string.Empty;
+        var normalized = value ?? string.Empty;
+        _tokens[name] = normalized;
+        _mutatedTokens[name] = normalized;
+        _isDirty = true;
+    }
+
+    /// <summary>Removes a named token from this authorization session scope.</summary>
+    public void RemoveToken(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        _tokens.Remove(name);
+        _mutatedTokens[name] = null;
         _isDirty = true;
     }
 
@@ -136,6 +170,8 @@ public sealed class SessionContext
     {
         _cookies.Clear();
         _tokens.Clear();
+        _mutatedCookies.Clear();
+        _mutatedTokens.Clear();
         _isDirty = false;
 
         if (_store is not null && Id is { IsValid: true } sessionId)
@@ -145,7 +181,8 @@ public sealed class SessionContext
     }
 
     /// <summary>
-    /// Persists any session mutations to the backing <see cref="ISessionStore"/> if configured.
+    /// Persists ONLY explicitly mutated cookies and tokens to the backing <see cref="ISessionStore"/>,
+    /// reconciling against the latest store snapshot so mid-attempt <c>Set-Cookie</c> rotations and expirations are never clobbered.
     /// </summary>
     public async ValueTask SaveAsync(CancellationToken ct = default)
     {
@@ -154,17 +191,65 @@ public sealed class SessionContext
             return;
         }
 
-        var nextVersion = checked(_version + 1);
+        var latest = await _store.GetAsync(TenantId, SourceId, sessionId, ct).ConfigureAwait(false);
+
+        var mergedCookies = latest is not null
+            ? new Dictionary<string, string>(latest.Cookies, StringComparer.Ordinal)
+            : new Dictionary<string, string>(_cookies, StringComparer.Ordinal);
+        foreach (var kvp in _mutatedCookies)
+        {
+            if (kvp.Value is null)
+            {
+                mergedCookies.Remove(kvp.Key);
+            }
+            else
+            {
+                mergedCookies[kvp.Key] = kvp.Value;
+            }
+        }
+
+        var mergedTokens = latest is not null
+            ? new Dictionary<string, string>(latest.Tokens, StringComparer.Ordinal)
+            : new Dictionary<string, string>(_tokens, StringComparer.Ordinal);
+        foreach (var kvp in _mutatedTokens)
+        {
+            if (kvp.Value is null)
+            {
+                mergedTokens.Remove(kvp.Key);
+            }
+            else
+            {
+                mergedTokens[kvp.Key] = kvp.Value;
+            }
+        }
+
+        var baseVersion = Math.Max(_version, latest?.Version ?? 0);
+        var nextVersion = checked(baseVersion + 1);
         var snapshot = new SessionSnapshot(
             sessionId,
             TenantId,
             SourceId,
-            new Dictionary<string, string>(_cookies, StringComparer.Ordinal),
-            new Dictionary<string, string>(_tokens, StringComparer.Ordinal),
-            _expiresAtUtc,
+            mergedCookies.AsReadOnly(),
+            mergedTokens.AsReadOnly(),
+            latest?.ExpiresAtUtc ?? _expiresAtUtc,
             nextVersion);
 
         await _store.SaveAsync(snapshot, ct).ConfigureAwait(false);
+
+        _cookies.Clear();
+        foreach (var kvp in mergedCookies)
+        {
+            _cookies[kvp.Key] = kvp.Value;
+        }
+
+        _tokens.Clear();
+        foreach (var kvp in mergedTokens)
+        {
+            _tokens[kvp.Key] = kvp.Value;
+        }
+
+        _mutatedCookies.Clear();
+        _mutatedTokens.Clear();
         _version = nextVersion;
         _isDirty = false;
     }

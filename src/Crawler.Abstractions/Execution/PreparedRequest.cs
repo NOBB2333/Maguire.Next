@@ -32,7 +32,8 @@ public sealed class PreparedRequest : IDisposable, IAsyncDisposable
         string? transportId = null,
         ResponseMode responseMode = ResponseMode.Auto,
         IdempotencyClass idempotency = IdempotencyClass.SafeIdempotent,
-        bool leaveStreamOpen = false)
+        bool leaveStreamOpen = false,
+        RetryPolicy? retryPolicy = null)
     {
         Method = RequestTarget.ValidateHttpMethod(method);
         ArgumentNullException.ThrowIfNull(uri);
@@ -82,6 +83,7 @@ public sealed class PreparedRequest : IDisposable, IAsyncDisposable
         ResponseMode = responseMode;
         Idempotency = idempotency;
         _leaveStreamOpen = leaveStreamOpen;
+        RetryPolicy = retryPolicy ?? RetryPolicy.Default;
     }
 
     private static IReadOnlyList<KeyValuePair<string, string>> CopyAndValidateHeaders(
@@ -170,6 +172,9 @@ public sealed class PreparedRequest : IDisposable, IAsyncDisposable
 
     /// <summary>Gets the request idempotency class.</summary>
     public IdempotencyClass Idempotency { get; }
+
+    /// <summary>Gets the retry policy governing safe automatic retries for this request.</summary>
+    public RetryPolicy RetryPolicy { get; }
 
     /// <inheritdoc />
     public void Dispose()

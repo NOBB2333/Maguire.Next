@@ -154,9 +154,9 @@ public sealed class StandardHttpTransport : ITransport, IDisposable
                 var statusCode = (int)httpResponse.StatusCode;
                 if (IsRedirectStatusCode(statusCode) && TryGetLocationHeader(httpResponse, out var rawLocation))
                 {
-                    // WP04A-18: MaxRedirects == 0 disables auto-redirect and returns 3xx cleanly.
-                    // Design 02 §3: Signed requests must NOT be silently auto-redirected by default so business code can re-sign.
-                    if (_options.MaxRedirects == 0 || (request.IsSigned && !_options.AllowSignedRequestRedirects))
+                    // WP04A-18 / WP04B-07: Honor DisableAutoRedirects (used by FixedRequestExecutor to meter each physical hop)
+                    // and MaxRedirects == 0. Signed requests must NOT be silently auto-redirected by default (Design 02 §3).
+                    if (context.DisableAutoRedirects || _options.MaxRedirects == 0 || (request.IsSigned && !_options.AllowSignedRequestRedirects))
                     {
                         break;
                     }
