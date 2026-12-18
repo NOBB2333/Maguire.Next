@@ -110,6 +110,11 @@
           "Microsoft.Net.Http.Headers": "11.0.1"
         }
       },
+      "Microsoft.Bcl.AsyncInterfaces": {
+        "type": "Transitive",
+        "resolved": "6.0.0",
+        "contentHash": "UcSjPsst+DfAdJGVDsu346FX0ci0ah+lw3WRtn18NUwEqRt70HaOQ7lI72vy3+1LxtqI3T5GWwV39rQSrCzAeg=="
+      },
       "Microsoft.CodeAnalysis.Common": {
         "type": "Transitive",
         "resolved": "5.12.0",
@@ -472,11 +477,25 @@
           "Grpc.Net.Client": "[2.85.0, )"
         }
       },
+      "crawler.transport.downloader": {
+        "type": "Project",
+        "dependencies": {
+          "Crawler.Abstractions": "[0.1.0, )",
+          "Downloader": "[7.1.0, )"
+        }
+      },
       "crawler.transport.http": {
         "type": "Project",
         "dependencies": {
           "Crawler.Abstractions": "[0.1.0, )",
           "Microsoft.Extensions.Http": "[11.0.1, )"
+        }
+      },
+      "crawler.transport.playwright": {
+        "type": "Project",
+        "dependencies": {
+          "Crawler.Abstractions": "[0.1.0, )",
+          "Microsoft.Playwright": "[1.66.0, )"
         }
       },
       "AngleSharp": {
@@ -496,6 +515,12 @@
         "requested": "[34.1.0, )",
         "resolved": "34.1.0",
         "contentHash": "h5nMzKDFkOE/rJs4HBa1Tlj+fFvJlO+XXJd8gvguaK3Gzm7rO14C0ljyZ8tMBHsfg0szoL5RIIpEMGnaslR1uA=="
+      },
+      "Downloader": {
+        "type": "CentralTransitive",
+        "requested": "[7.1.0, )",
+        "resolved": "7.1.0",
+        "contentHash": "Utswf/nTD1t8nHEk3AS4fpVSV0O8Ja4NsrzoyKPm79CsPcK54kKAbeuwBe61TRcIAs7rU6mo7pA/qL3L+t18Rw=="
       },
       "Google.Protobuf": {
         "type": "CentralTransitive",
@@ -554,6 +579,15 @@
         "dependencies": {
           "Microsoft.Extensions.Diagnostics": "11.0.1",
           "Microsoft.Extensions.Logging": "11.0.1"
+        }
+      },
+      "Microsoft.Playwright": {
+        "type": "CentralTransitive",
+        "requested": "[1.66.0, )",
+        "resolved": "1.66.0",
+        "contentHash": "XDuj4zJk3x5wzchcZdH1EYPUNUFALgQSnJTeyCU9Sp0JIqd+dtDh3/CI3zciRHeP+o209i1/M7SMqEjY1FvTnQ==",
+        "dependencies": {
+          "Microsoft.Bcl.AsyncInterfaces": "6.0.0"
         }
       },
       "OpenTelemetry": {

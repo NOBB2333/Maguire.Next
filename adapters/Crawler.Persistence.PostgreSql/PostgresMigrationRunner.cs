@@ -18,6 +18,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the additive V003 open control plane, idempotency, run events, and subscription delivery migration.</summary>
     public const string ControlPlaneSchemaVersion = "V003_OpenControlPlane";
 
+    /// <summary>Gets the version identifier of the additive V004 asset catalog, CAS dedup, resume checkpoints, and URL validator migration.</summary>
+    public const string AssetCatalogSchemaVersion = "V004_AssetCatalogAndCheckpoints";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -142,6 +145,23 @@ public sealed class PostgresMigrationRunner
                     await recordV003Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(ControlPlaneSchemaVersion);
+                }
+
+                var v004Exists = await IsMigrationAppliedAsync(conn, tx, AssetCatalogSchemaVersion, ct).ConfigureAwait(false);
+                if (!v004Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V004AssetCatalogSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV004Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV004Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV004Cmd.Parameters.AddWithValue("@v", AssetCatalogSchemaVersion);
+                    recordV004Cmd.Parameters.AddWithValue("@d", "Additive V004 asset catalog CAS dedup, references, resumable checkpoints, and URL validators");
+                    await recordV004Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(AssetCatalogSchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -777,5 +797,124 @@ public sealed class PostgresMigrationRunner
 
         ALTER TABLE cluster.worker
             ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'all';
+        """;
+
+    private const string V004AssetCatalogSchemaSql =
+        """
+        ALTER TABLE assets.object
+            ADD COLUMN IF NOT EXISTS content_sha256 TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS size_bytes BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+            ADD COLUMN IF NOT EXISTS durability_class SMALLINT NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS etag TEXT NULL,
+            ADD COLUMN IF NOT EXISTS retention_until TIMESTAMPTZ NULL;
+
+        UPDATE assets.object
+        SET content_sha256 = sha256_hex,
+            size_bytes = byte_length,
+            media_type = content_type,
+            etag = version_tag
+        WHERE content_sha256 = '';
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_assets_object_tenant_sha256
+            ON assets.object (tenant_id, content_sha256);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_object_store_key
+            ON assets.object (store_id, object_key);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_object_retention
+            ON assets.object (retention_until)
+            WHERE retention_until IS NOT NULL;
+
+        DO $$
+        DECLARE fk_name TEXT;
+        BEGIN
+            FOR fk_name IN
+                SELECT tc.constraint_name
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.constraint_column_usage ccu
+                  ON tc.constraint_name = ccu.constraint_name
+                 AND tc.constraint_schema = ccu.constraint_schema
+                WHERE tc.table_schema = 'assets'
+                  AND tc.table_name = 'reference'
+                  AND tc.constraint_type = 'FOREIGN KEY'
+                  AND ccu.table_schema = 'runtime'
+                  AND ccu.table_name = 'run'
+            LOOP
+                EXECUTE format('ALTER TABLE assets.reference DROP CONSTRAINT %I', fk_name);
+            END LOOP;
+        END $$;
+
+        ALTER TABLE assets.reference
+            ALTER COLUMN run_id DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS reference_id TEXT NULL,
+            ADD COLUMN IF NOT EXISTS source_id TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS canonical_url TEXT NOT NULL DEFAULT '';
+
+        UPDATE assets.reference
+        SET reference_id = ref_id
+        WHERE reference_id IS NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_assets_reference_reference_id
+            ON assets.reference (reference_id)
+            WHERE reference_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_assets_reference_object_id
+            ON assets.reference (object_id);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_reference_tenant_run_task
+            ON assets.reference (tenant_id, run_id, task_id);
+
+        CREATE TABLE IF NOT EXISTS assets.checkpoint (
+            tenant_id TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            strong_etag TEXT NULL,
+            last_modified TIMESTAMPTZ NULL,
+            total_bytes BIGINT NULL,
+            flushed_bytes BIGINT NOT NULL DEFAULT 0 CHECK (flushed_bytes >= 0),
+            staging_key TEXT NULL,
+            staging_file_path TEXT NULL,
+            multipart_upload_id TEXT NULL,
+            uploaded_parts_json TEXT NOT NULL DEFAULT '[]',
+            chunk_digests_json TEXT NOT NULL DEFAULT '[]',
+            version BIGINT NOT NULL DEFAULT 1 CHECK (version >= 1),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (tenant_id, asset_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_tenant_updated
+            ON assets.checkpoint (tenant_id, updated_at);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_staging_key
+            ON assets.checkpoint (staging_key)
+            WHERE staging_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_multipart_upload_id
+            ON assets.checkpoint (multipart_upload_id)
+            WHERE multipart_upload_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS assets.pending_delete (
+            store_id TEXT NOT NULL,
+            object_key TEXT NOT NULL,
+            deleted_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (store_id, object_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_assets_pending_delete_store_time
+            ON assets.pending_delete (store_id, deleted_at);
+
+        CREATE TABLE IF NOT EXISTS assets.url_validator (
+            tenant_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            etag TEXT NULL,
+            last_modified TIMESTAMPTZ NULL,
+            object_id TEXT NULL REFERENCES assets.object(object_id) ON DELETE SET NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (tenant_id, source_id, auth_scope, canonical_url)
+        );
         """;
 }

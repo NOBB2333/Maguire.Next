@@ -80,6 +80,10 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public PostgresControlPlaneStore CreateControlPlaneStore() =>
         new(_options, _dataSource);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresAssetCatalogStore"/> backed by this store's <see cref="NpgsqlDataSource"/>.</summary>
+    public PostgresAssetCatalogStore CreateAssetCatalogStore() =>
+        new(_options, _dataSource);
+
     /// <summary>Runs advisory-lock guarded PostgreSQL schema migrations using this store's connection pool.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new PostgresMigrationRunner(_options, _dataSource).MigrateAsync(ct);

@@ -905,6 +905,255 @@ public sealed class WorkloadServerApp : IAsyncDisposable
                 cookies,
             });
         });
+
+        // GET/HEAD /api/assets/file?id=...&size=...&seed=...&noRange=false&weakEtag=false&delayPerChunkMs=0&chunkBytes=16384
+        app.MapMethods("/api/assets/file", ["GET", "HEAD"], async (HttpContext ctx) =>
+        {
+            var id = ctx.Request.Query["id"].FirstOrDefault() ?? "asset-1";
+            var size = ParseClampedLong(ctx.Request.Query["size"].FirstOrDefault(), defaultValue: 262144, min: 1, max: 64L * 1024 * 1024);
+            var seed = (int)ParseClampedLong(ctx.Request.Query["seed"].FirstOrDefault(), defaultValue: 11, min: int.MinValue, max: int.MaxValue);
+            var noRange = string.Equals(ctx.Request.Query["noRange"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase);
+            var weakEtag = string.Equals(ctx.Request.Query["weakEtag"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase);
+            var delayPerChunkMs = (int)ParseClampedLong(ctx.Request.Query["delayPerChunkMs"].FirstOrDefault(), defaultValue: 0, min: 0, max: 5000);
+            var chunkBytes = (int)ParseClampedLong(ctx.Request.Query["chunkBytes"].FirstOrDefault(), defaultValue: 16384, min: 512, max: 256 * 1024);
+
+            var fullSha256 = state.GetOrComputeSha256(seed, id, size);
+            var etag = weakEtag ? $"W/\"{fullSha256[..16]}\"" : $"\"{fullSha256[..16]}\"";
+
+            ctx.Response.ContentType = "application/octet-stream";
+            ctx.Response.Headers["X-Content-Sha256"] = fullSha256;
+            ctx.Response.Headers.ETag = etag;
+            ctx.Response.Headers.LastModified = "Wed, 18 Dec 2026 00:00:00 GMT";
+            ctx.Response.Headers["Accept-Ranges"] = noRange ? "none" : "bytes";
+
+            var ifNoneMatch = ctx.Request.Headers.IfNoneMatch.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(ifNoneMatch) &&
+                string.Equals(ifNoneMatch.Trim(), etag, StringComparison.Ordinal))
+            {
+                ctx.Response.StatusCode = StatusCodes.Status304NotModified;
+                return;
+            }
+
+            var rangeStart = 0L;
+            var rangeEnd = size - 1;
+            var isPartial = false;
+
+            if (!noRange && ctx.Request.Headers.TryGetValue("Range", out var rangeValues))
+            {
+                var ifRange = ctx.Request.Headers["If-Range"].FirstOrDefault();
+                var ifRangeSatisfied = string.IsNullOrWhiteSpace(ifRange) ||
+                                       (!weakEtag && string.Equals(ifRange.Trim(), etag, StringComparison.Ordinal));
+
+                if (ifRangeSatisfied)
+                {
+                    var rangeHeader = rangeValues.FirstOrDefault() ?? string.Empty;
+                    if (!TryParseSingleByteRange(rangeHeader, size, out rangeStart, out rangeEnd))
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
+                        ctx.Response.Headers["Content-Range"] = string.Create(CultureInfo.InvariantCulture, $"bytes */{size}");
+                        return;
+                    }
+
+                    isPartial = true;
+                }
+            }
+
+            var length = rangeEnd - rangeStart + 1;
+            if (isPartial)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status206PartialContent;
+                ctx.Response.Headers["Content-Range"] = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"bytes {rangeStart}-{rangeEnd}/{size}");
+            }
+            else
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+            }
+
+            ctx.Response.ContentLength = length;
+            if (HttpMethods.IsHead(ctx.Request.Method))
+            {
+                return;
+            }
+
+            await WriteDeterministicStreamAsync(
+                ctx.Response.Body,
+                seed,
+                id,
+                rangeStart,
+                length,
+                chunkBytes,
+                delayPerChunkMs,
+                ctx.RequestAborted).ConfigureAwait(false);
+        });
+
+        // GET/HEAD /api/assets/rotating?key=...&size=...&seed1=101&seed2=202&rotateAfter=1&ignoreIfRange=false
+        app.MapMethods("/api/assets/rotating", ["GET", "HEAD"], async (HttpContext ctx) =>
+        {
+            var key = ctx.Request.Query["key"].FirstOrDefault() ?? "rot-1";
+            var size = ParseClampedLong(ctx.Request.Query["size"].FirstOrDefault(), defaultValue: 262144, min: 1, max: 64L * 1024 * 1024);
+            var seed1 = (int)ParseClampedLong(ctx.Request.Query["seed1"].FirstOrDefault(), defaultValue: 101, min: int.MinValue, max: int.MaxValue);
+            var seed2 = (int)ParseClampedLong(ctx.Request.Query["seed2"].FirstOrDefault(), defaultValue: 202, min: int.MinValue, max: int.MaxValue);
+            var rotateAfter = (int)ParseClampedLong(ctx.Request.Query["rotateAfter"].FirstOrDefault(), defaultValue: 1, min: 1, max: 100);
+            var ignoreIfRange = string.Equals(ctx.Request.Query["ignoreIfRange"].FirstOrDefault(), "true", StringComparison.OrdinalIgnoreCase);
+
+            var hitCount = state.IncrementRotating(key);
+            var activeSeed = hitCount <= rotateAfter ? seed1 : seed2;
+            var activeToken = hitCount <= rotateAfter ? $"{key}-v1" : $"{key}-v2";
+
+            var fullSha256 = state.GetOrComputeSha256(activeSeed, activeToken, size);
+            var etag = $"\"{fullSha256[..16]}\"";
+
+            ctx.Response.ContentType = "application/octet-stream";
+            ctx.Response.Headers["X-Content-Sha256"] = fullSha256;
+            ctx.Response.Headers["X-Asset-Version"] = hitCount <= rotateAfter ? "1" : "2";
+            ctx.Response.Headers.ETag = etag;
+            ctx.Response.Headers["Accept-Ranges"] = "bytes";
+
+            var rangeStart = 0L;
+            var rangeEnd = size - 1;
+            var isPartial = false;
+
+            if (ctx.Request.Headers.TryGetValue("Range", out var rangeValues))
+            {
+                var ifRange = ctx.Request.Headers["If-Range"].FirstOrDefault();
+                var ifRangeSatisfied = ignoreIfRange ||
+                                       string.IsNullOrWhiteSpace(ifRange) ||
+                                       string.Equals(ifRange.Trim(), etag, StringComparison.Ordinal);
+
+                if (ifRangeSatisfied)
+                {
+                    var rangeHeader = rangeValues.FirstOrDefault() ?? string.Empty;
+                    if (!TryParseSingleByteRange(rangeHeader, size, out rangeStart, out rangeEnd))
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
+                        ctx.Response.Headers["Content-Range"] = string.Create(CultureInfo.InvariantCulture, $"bytes */{size}");
+                        return;
+                    }
+
+                    isPartial = true;
+                }
+            }
+
+            var length = rangeEnd - rangeStart + 1;
+            if (isPartial)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status206PartialContent;
+                ctx.Response.Headers["Content-Range"] = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"bytes {rangeStart}-{rangeEnd}/{size}");
+            }
+            else
+            {
+                ctx.Response.StatusCode = StatusCodes.Status200OK;
+            }
+
+            ctx.Response.ContentLength = length;
+            if (HttpMethods.IsHead(ctx.Request.Method))
+            {
+                return;
+            }
+
+            await WriteDeterministicStreamAsync(
+                ctx.Response.Body,
+                activeSeed,
+                activeToken,
+                rangeStart,
+                length,
+                chunkBytes: 16384,
+                delayPerChunkMs: 0,
+                ctx.RequestAborted).ConfigureAwait(false);
+        });
+
+        // GET/HEAD /api/assets/unknown-length?id=...&size=...&seed=...&delayPerChunkMs=0&chunkBytes=16384
+        app.MapMethods("/api/assets/unknown-length", ["GET", "HEAD"], async (HttpContext ctx) =>
+        {
+            var id = ctx.Request.Query["id"].FirstOrDefault() ?? "stream-1";
+            var size = ParseClampedLong(ctx.Request.Query["size"].FirstOrDefault(), defaultValue: 131072, min: 1, max: 64L * 1024 * 1024);
+            var seed = (int)ParseClampedLong(ctx.Request.Query["seed"].FirstOrDefault(), defaultValue: 33, min: int.MinValue, max: int.MaxValue);
+            var delayPerChunkMs = (int)ParseClampedLong(ctx.Request.Query["delayPerChunkMs"].FirstOrDefault(), defaultValue: 0, min: 0, max: 5000);
+            var chunkBytes = (int)ParseClampedLong(ctx.Request.Query["chunkBytes"].FirstOrDefault(), defaultValue: 16384, min: 512, max: 256 * 1024);
+
+            var fullSha256 = state.GetOrComputeSha256(seed, id, size);
+            ctx.Response.StatusCode = StatusCodes.Status200OK;
+            ctx.Response.ContentType = "application/octet-stream";
+            ctx.Response.Headers["X-Content-Sha256"] = fullSha256;
+            if (HttpMethods.IsHead(ctx.Request.Method))
+            {
+                return;
+            }
+
+            // Intentionally omit Content-Length so Kestrel emits chunked transfer encoding!
+            await ctx.Response.StartAsync(ctx.RequestAborted).ConfigureAwait(false);
+
+            await WriteDeterministicStreamAsync(
+                ctx.Response.Body,
+                seed,
+                id,
+                startOffset: 0,
+                length: size,
+                chunkBytes,
+                delayPerChunkMs,
+                ctx.RequestAborted).ConfigureAwait(false);
+        });
+
+        // GET /api/assets/page-with-ssrf-subresource (for Playwright RouteAsync SSRF subresource interception tests)
+        app.MapGet("/api/assets/page-with-ssrf-subresource", () =>
+        {
+            const string html = """
+                <!DOCTYPE html>
+                <html lang="en">
+                <head><meta charset="utf-8" /><title>Browser SSRF Isolation Check</title></head>
+                <body>
+                  <h1 id="headline">Crawler V7 Browser Sandbox</h1>
+                  <img id="blocked-meta" src="http://169.254.169.254/latest/meta-data/" alt="blocked" />
+                  <p id="status">rendered-ok</p>
+                </body>
+                </html>
+                """;
+            return Results.Content(html, "text/html; charset=utf-8");
+        });
+    }
+
+    private static async Task WriteDeterministicStreamAsync(
+        Stream body,
+        int seed,
+        string token,
+        long startOffset,
+        long length,
+        int chunkBytes,
+        int delayPerChunkMs,
+        CancellationToken ct)
+    {
+        var chunk = ArrayPool<byte>.Shared.Rent(chunkBytes);
+        try
+        {
+            var current = startOffset;
+            var remaining = length;
+            while (remaining > 0)
+            {
+                if (delayPerChunkMs > 0)
+                {
+                    await Task.Delay(delayPerChunkMs, ct).ConfigureAwait(false);
+                }
+
+                var toWrite = (int)Math.Min(chunkBytes, remaining);
+                WorkloadGoldenData.FillDeterministicSlice(seed, token, current, chunk.AsSpan(0, toWrite));
+                await body.WriteAsync(chunk.AsMemory(0, toWrite), ct).ConfigureAwait(false);
+                if (delayPerChunkMs > 0)
+                {
+                    await body.FlushAsync(ct).ConfigureAwait(false);
+                }
+
+                current += toWrite;
+                remaining -= toWrite;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static string BuildProductHtml(WorkloadHtmlProductGolden golden, bool malformed)
@@ -1077,6 +1326,7 @@ public sealed class WorkloadServerApp : IAsyncDisposable
     {
         private readonly ConcurrentDictionary<string, IssuedSession> _sessions = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, int> _flakyCounters = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, int> _rotatingCounters = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<(int Seed, string Token, long Size), string> _shaCache = new();
         private readonly ConcurrentDictionary<int, byte[]> _gzipBombCache = new();
         private long _sessionSeq;
@@ -1106,6 +1356,9 @@ public sealed class WorkloadServerApp : IAsyncDisposable
 
         public int IncrementFlaky(string key) =>
             _flakyCounters.AddOrUpdate(key, 1, static (_, current) => current + 1);
+
+        public int IncrementRotating(string key) =>
+            _rotatingCounters.AddOrUpdate(key, 1, static (_, current) => current + 1);
 
         public string GetOrComputeSha256(int seed, string token, long size) =>
             _shaCache.GetOrAdd((seed, token, size), static k => WorkloadGoldenData.ComputeDeterministicSha256Hex(k.Seed, k.Token, k.Size));

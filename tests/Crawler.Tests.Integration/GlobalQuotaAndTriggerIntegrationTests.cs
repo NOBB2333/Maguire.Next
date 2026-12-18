@@ -19,8 +19,8 @@ using Xunit;
 
 namespace Crawler.Tests.Integration;
 
+[Collection(PostgresIntegrationCollection.Name)]
 public sealed class GlobalQuotaAndTriggerIntegrationTests(PostgresContainerFixture fixture)
-    : IClassFixture<PostgresContainerFixture>
 {
     private readonly PostgresContainerFixture _fixture = fixture;
 

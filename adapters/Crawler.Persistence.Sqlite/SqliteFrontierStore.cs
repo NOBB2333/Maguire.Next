@@ -63,6 +63,10 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public SqliteControlPlaneStore CreateControlPlaneStore() =>
         new(_context, ownsContext: false, _timeProvider);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteAssetCatalogStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteAssetCatalogStore CreateAssetCatalogStore() =>
+        new(_context, ownsContext: false);
+
     /// <summary>Applies SQLite WAL PRAGMAs and idempotent schema migrations using this store's serialized write gate.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new SqliteMigrationRunner(_context).MigrateAsync(ct);

@@ -78,7 +78,8 @@ public sealed class PgControlPlaneTestSpider : Spider
         ValueTask.FromResult("internal-only-never-externally-callable");
 }
 
-public sealed class OpenControlPlaneAcceptanceTests : IClassFixture<PostgresContainerFixture>, IDisposable
+[Collection(PostgresIntegrationCollection.Name)]
+public sealed class OpenControlPlaneAcceptanceTests : IDisposable
 {
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
@@ -688,7 +689,7 @@ public sealed class OpenControlPlaneAcceptanceTests : IClassFixture<PostgresCont
         var crossTenantGrpcEx = await Assert.ThrowsAsync<RpcException>(() => grpcB.GetInvocationAsync(grpcInvoke.InvocationId).AsTask());
         Assert.Equal(StatusCode.PermissionDenied, crossTenantGrpcEx.StatusCode);
 
-        // 20. CLI `migrate` command on a fresh SQLite DB (V001-V003 applied, second run 0 applied).
+        // 20. CLI `migrate` command on a fresh SQLite DB (V001-V004 applied, second run 0 applied).
         var freshMigrateDb = Path.Combine(_tempRoot, "cli-migrate-check.db");
         using (var sw1 = new StringWriter())
         using (var err1 = new StringWriter())
@@ -697,7 +698,7 @@ public sealed class OpenControlPlaneAcceptanceTests : IClassFixture<PostgresCont
             Assert.Equal(CliJsonOutput.ExitSuccess, code1);
             using var doc = JsonDocument.Parse(sw1.ToString());
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-            Assert.Equal(3, doc.RootElement.GetProperty("appliedCount").GetInt32());
+            Assert.Equal(4, doc.RootElement.GetProperty("appliedCount").GetInt32());
         }
 
         using (var sw2 = new StringWriter())

@@ -21,7 +21,8 @@ public sealed class ControlPlaneStoreContractTests
         using var store = new SqliteFrontierStore(SqlitePersistenceOptions.FromDatabasePath(env.DbPath));
         var first = await store.MigrateAsync();
         Assert.Contains(SqliteMigrationRunner.ControlPlaneSchemaVersion, first);
-        Assert.Equal(3, first.Count);
+        Assert.Contains(SqliteMigrationRunner.AssetCatalogSchemaVersion, first);
+        Assert.Equal(4, first.Count);
 
         var second = await store.MigrateAsync();
         Assert.Empty(second);

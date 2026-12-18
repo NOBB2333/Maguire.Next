@@ -17,6 +17,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the additive V003 open control plane, idempotency, run events, and subscription delivery migration.</summary>
     public const string ControlPlaneSchemaVersion = "V003_OpenControlPlane";
 
+    /// <summary>Gets the identifier of the additive V004 asset catalog, CAS dedup, resume checkpoints, and URL validator migration.</summary>
+    public const string AssetCatalogSchemaVersion = "V004_AssetCatalogAndCheckpoints";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -136,6 +139,24 @@ public sealed class SqliteMigrationRunner
 
                     applied.Add(ControlPlaneSchemaVersion);
                 }
+
+                var v004Applied = await IsMigrationAppliedAsync(conn, tx, AssetCatalogSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v004Applied)
+                {
+                    await ApplyV004AssetCatalogMigrationAsync(conn, tx, token).ConfigureAwait(false);
+
+                    await using var insertV004 = conn.CreateCommand();
+                    insertV004.Transaction = tx;
+                    insertV004.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV004.Parameters.AddWithValue("@v", AssetCatalogSchemaVersion);
+                    insertV004.Parameters.AddWithValue("@d", "Additive V004 asset catalog CAS dedup, references, resumable checkpoints, and URL validators");
+                    insertV004.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV004.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(AssetCatalogSchemaVersion);
+                }
             },
             ct).ConfigureAwait(false);
 
@@ -201,6 +222,27 @@ public sealed class SqliteMigrationRunner
             .ConfigureAwait(false);
         await EnsureColumnExistsAsync(conn, tx, "events_subscription_delivery", "next_attempt_at_utc", "INTEGER NOT NULL DEFAULT 0", ct)
             .ConfigureAwait(false);
+    }
+
+    private static async ValueTask ApplyV004AssetCatalogMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "content_sha256", "TEXT NOT NULL DEFAULT ''", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "size_bytes", "INTEGER NOT NULL DEFAULT 0", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "media_type", "TEXT NOT NULL DEFAULT 'application/octet-stream'", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "durability_class", "INTEGER NOT NULL DEFAULT 1", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "etag", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "assets_object", "retention_until_utc", "INTEGER NULL", ct)
+            .ConfigureAwait(false);
+
+        await ExecuteSqlAsync(conn, tx, V004AssetCatalogTablesAndIndexesSql, ct).ConfigureAwait(false);
     }
 
     private static async ValueTask EnsureColumnExistsAsync(
@@ -691,5 +733,105 @@ public sealed class SqliteMigrationRunner
 
         CREATE INDEX IF NOT EXISTS ix_events_subscription_delivery_pending
             ON events_subscription_delivery (status, next_attempt_at_utc);
+        """;
+
+    private const string V004AssetCatalogTablesAndIndexesSql =
+        """
+        UPDATE assets_object
+        SET content_sha256 = sha256_hex,
+            size_bytes = byte_length,
+            media_type = content_type,
+            etag = version_tag
+        WHERE content_sha256 = '';
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_assets_object_tenant_sha256
+            ON assets_object (tenant_id, content_sha256);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_object_store_key
+            ON assets_object (store_id, object_key);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_object_retention
+            ON assets_object (retention_until_utc)
+            WHERE retention_until_utc IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS assets_reference_v4 (
+            reference_id TEXT PRIMARY KEY,
+            ref_id TEXT NOT NULL UNIQUE,
+            object_id TEXT NOT NULL REFERENCES assets_object(object_id),
+            tenant_id TEXT NOT NULL,
+            run_id TEXT NULL,
+            task_id INTEGER NULL,
+            source_id TEXT NOT NULL DEFAULT '',
+            canonical_url TEXT NOT NULL DEFAULT '',
+            business_key TEXT NULL,
+            created_at_utc INTEGER NOT NULL
+        );
+
+        INSERT OR IGNORE INTO assets_reference_v4 (
+            reference_id, ref_id, object_id, tenant_id, run_id, task_id, source_id, canonical_url, business_key, created_at_utc
+        )
+        SELECT ref_id, ref_id, object_id, tenant_id, run_id, task_id, '', '', business_key, created_at_utc
+        FROM assets_reference;
+
+        DROP TABLE assets_reference;
+        ALTER TABLE assets_reference_v4 RENAME TO assets_reference;
+
+        CREATE INDEX IF NOT EXISTS ix_assets_reference_object_id
+            ON assets_reference (object_id);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_reference_tenant_run_task
+            ON assets_reference (tenant_id, run_id, task_id);
+
+        CREATE TABLE IF NOT EXISTS assets_checkpoint (
+            tenant_id TEXT NOT NULL,
+            asset_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            strong_etag TEXT NULL,
+            last_modified_utc INTEGER NULL,
+            total_bytes INTEGER NULL,
+            flushed_bytes INTEGER NOT NULL DEFAULT 0 CHECK (flushed_bytes >= 0),
+            staging_key TEXT NULL,
+            staging_file_path TEXT NULL,
+            multipart_upload_id TEXT NULL,
+            uploaded_parts_json TEXT NOT NULL DEFAULT '[]',
+            chunk_digests_json TEXT NOT NULL DEFAULT '[]',
+            version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, asset_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_tenant_updated
+            ON assets_checkpoint (tenant_id, updated_at_utc);
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_staging_key
+            ON assets_checkpoint (staging_key)
+            WHERE staging_key IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS ix_assets_checkpoint_multipart_upload_id
+            ON assets_checkpoint (multipart_upload_id)
+            WHERE multipart_upload_id IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS assets_pending_delete (
+            store_id TEXT NOT NULL,
+            object_key TEXT NOT NULL,
+            deleted_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (store_id, object_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_assets_pending_delete_store_time
+            ON assets_pending_delete (store_id, deleted_at_utc);
+
+        CREATE TABLE IF NOT EXISTS assets_url_validator (
+            tenant_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            auth_scope TEXT NOT NULL,
+            canonical_url TEXT NOT NULL,
+            etag TEXT NULL,
+            last_modified_utc INTEGER NULL,
+            object_id TEXT NULL REFERENCES assets_object(object_id) ON DELETE SET NULL,
+            updated_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (tenant_id, source_id, auth_scope, canonical_url)
+        );
         """;
 }

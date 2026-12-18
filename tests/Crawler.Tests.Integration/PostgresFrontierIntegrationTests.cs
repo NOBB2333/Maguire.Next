@@ -267,8 +267,14 @@ public sealed class PostgresContainerFixture : IAsyncLifetime
     }
 }
 
+[CollectionDefinition(Name)]
+public sealed class PostgresIntegrationCollection : ICollectionFixture<PostgresContainerFixture>
+{
+    public const string Name = "Postgres16Integration";
+}
+
+[Collection(PostgresIntegrationCollection.Name)]
 public sealed class PostgresFrontierIntegrationTests(PostgresContainerFixture fixture)
-    : IClassFixture<PostgresContainerFixture>
 {
     private readonly PostgresContainerFixture _fixture = fixture;
 

@@ -1,4 +1,7 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
+
+[assembly: InternalsVisibleTo("Crawler.Tests.Unit")]
 
 namespace Crawler.Assets;
 

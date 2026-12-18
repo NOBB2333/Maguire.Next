@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using Crawler.Abstractions.Assets;
 using Crawler.Abstractions.Execution;
 
 namespace Crawler.Transport.Http;
@@ -9,7 +10,7 @@ namespace Crawler.Transport.Http;
 /// Enforces <see cref="SsrfPolicy"/> rules against target URIs, hostnames, redirect hops, and DNS-resolved IP addresses
 /// before any socket connection is established (TECHNICAL-SPEC.md §9.1, §13.3, R12).
 /// </summary>
-public sealed class SsrfValidator
+public sealed class SsrfValidator : IUriSafetyChecker
 {
     private static readonly string[] DefaultCloudMetadataHosts =
     [
@@ -144,6 +145,10 @@ public sealed class SsrfValidator
             ValidateLoopbackPort(port, requestUri: null);
         }
     }
+
+    /// <inheritdoc />
+    void IUriSafetyChecker.ValidateAddress(IPAddress address, int port) =>
+        ValidateAddress(address, port, requestUri: null);
 
     /// <summary>
     /// Validates a concrete <see cref="IPAddress"/> (including IPv4-mapped/translated IPv6, NAT64, 6to4, Teredo,
