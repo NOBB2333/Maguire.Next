@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>PostgreSQL persistence adapter using Npgsql SQL/COPY, migrations, leases, exact indexes, and atomic transactions.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+<PackageReference Include="Npgsql" />
+  </ItemGroup>
+</Project>

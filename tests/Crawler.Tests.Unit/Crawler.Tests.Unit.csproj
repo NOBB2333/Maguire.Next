@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>xUnit unit, property-based, state machine, concurrency, and architecture dependency enforcement tests.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Assets\Crawler.Assets.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Cluster\Crawler.Cluster.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Delivery\Crawler.Delivery.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Frontier\Crawler.Frontier.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Hosting\Crawler.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Parsing\Crawler.Parsing.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Runtime\Crawler.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Scheduling\Crawler.Scheduling.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Sdk\Crawler.Sdk.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Transport.Http\Crawler.Transport.Http.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FsCheck.Xunit" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+</Project>

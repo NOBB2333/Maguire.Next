@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Scheduler, ResourceGovernor, DRR fairness, hierarchical timing wheel, and Trigger Engine for Crawler.Framework.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Cronos" />
+</ItemGroup>
+</Project>

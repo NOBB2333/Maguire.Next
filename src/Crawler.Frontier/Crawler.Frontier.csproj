@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Three-tier L1/L2/L3 task frontier, immutable segment manifests, Hi/Lo ID allocation, exact deduplication, and index engine.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+<PackageReference Include="System.IO.Hashing" />
+  </ItemGroup>
+</Project>

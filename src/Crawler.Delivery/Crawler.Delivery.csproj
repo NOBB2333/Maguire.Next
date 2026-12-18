@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Transactional Outbox/Inbox delivery orchestration, event routing, result sinks, webhooks, and subscription protocols.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

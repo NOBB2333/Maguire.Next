@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>End-to-end, cluster, scale, and competitor baseline benchmark harness producing raw JSON/CSV reports.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Hosting\Crawler.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Sdk\Crawler.Sdk.csproj" />
+    <ProjectReference Include="..\..\host\Crawler.Host\Crawler.Host.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+</Project>

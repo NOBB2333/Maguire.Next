@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Developer SDK for Crawler.Framework spiders, operations, handlers, controlled ICrawlClient, and remote clients.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\Crawler.Generators\Crawler.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.Net.Client" />
+</ItemGroup>
+</Project>

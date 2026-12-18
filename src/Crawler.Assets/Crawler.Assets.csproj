@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Asset engine for single-stream/resume/multipart downloads, checkpoints, CAS addressing, packing, and GC.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

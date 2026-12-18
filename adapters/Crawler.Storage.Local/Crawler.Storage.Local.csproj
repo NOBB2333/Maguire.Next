@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Local NVMe/filesystem storage adapter with atomic publish, durable segments, and spool guarantees.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

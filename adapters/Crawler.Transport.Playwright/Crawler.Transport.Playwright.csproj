@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Isolated browser transport adapter via Microsoft.Playwright with bounded browser pools and explicit browser install.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+<PackageReference Include="Microsoft.Playwright" />
+  </ItemGroup>
+</Project>

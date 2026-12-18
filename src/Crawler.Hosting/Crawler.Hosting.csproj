@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Composition root assembling SDK, Runtime, core engines, REST/gRPC/SSE APIs, plugin loading, Serilog, and OpenTelemetry.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\Crawler.Assets\Crawler.Assets.csproj" />
+    <ProjectReference Include="..\Crawler.Cluster\Crawler.Cluster.csproj" />
+    <ProjectReference Include="..\Crawler.Delivery\Crawler.Delivery.csproj" />
+    <ProjectReference Include="..\Crawler.Frontier\Crawler.Frontier.csproj" />
+    <ProjectReference Include="..\Crawler.Parsing\Crawler.Parsing.csproj" />
+    <ProjectReference Include="..\Crawler.Runtime\Crawler.Runtime.csproj" />
+    <ProjectReference Include="..\Crawler.Scheduling\Crawler.Scheduling.csproj" />
+    <ProjectReference Include="..\Crawler.Sdk\Crawler.Sdk.csproj" />
+    <ProjectReference Include="..\Crawler.Transport.Http\Crawler.Transport.Http.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.AspNetCore" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+<PackageReference Include="OpenTelemetry" />
+    <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Extensions.Hosting" />
+    <PackageReference Include="Serilog.Sinks.Async" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+    <PackageReference Include="Serilog.Sinks.File" />
+  </ItemGroup>
+</Project>

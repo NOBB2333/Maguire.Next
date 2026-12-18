@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Pure contracts, identifiers, ports, ownership, and resource permit abstractions for Crawler.Framework.</Description>
+  </PropertyGroup>
+</Project>

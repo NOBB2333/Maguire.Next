@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <Description>Authorized synthetic ASP.NET Core workload server providing deterministic multi-level HTTP, Range, file, and error fixtures.</Description>
+  </PropertyGroup>
+</Project>

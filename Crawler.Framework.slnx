@@ -1,0 +1,44 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Crawler.Abstractions/Crawler.Abstractions.csproj" />
+    <Project Path="src/Crawler.Sdk/Crawler.Sdk.csproj" />
+    <Project Path="src/Crawler.Runtime/Crawler.Runtime.csproj" />
+    <Project Path="src/Crawler.Frontier/Crawler.Frontier.csproj" />
+    <Project Path="src/Crawler.Scheduling/Crawler.Scheduling.csproj" />
+    <Project Path="src/Crawler.Cluster/Crawler.Cluster.csproj" />
+    <Project Path="src/Crawler.Transport.Http/Crawler.Transport.Http.csproj" />
+    <Project Path="src/Crawler.Assets/Crawler.Assets.csproj" />
+    <Project Path="src/Crawler.Parsing/Crawler.Parsing.csproj" />
+    <Project Path="src/Crawler.Delivery/Crawler.Delivery.csproj" />
+    <Project Path="src/Crawler.Hosting/Crawler.Hosting.csproj" />
+    <Project Path="src/Crawler.Generators/Crawler.Generators.csproj" />
+  </Folder>
+  <Folder Name="/adapters/">
+    <Project Path="adapters/Crawler.Persistence.PostgreSql/Crawler.Persistence.PostgreSql.csproj" />
+    <Project Path="adapters/Crawler.Persistence.Sqlite/Crawler.Persistence.Sqlite.csproj" />
+    <Project Path="adapters/Crawler.Storage.Local/Crawler.Storage.Local.csproj" />
+    <Project Path="adapters/Crawler.Storage.S3/Crawler.Storage.S3.csproj" />
+    <Project Path="adapters/Crawler.Coordination.Redis/Crawler.Coordination.Redis.csproj" />
+    <Project Path="adapters/Crawler.Messaging.RabbitMq/Crawler.Messaging.RabbitMq.csproj" />
+    <Project Path="adapters/Crawler.Messaging.Kafka/Crawler.Messaging.Kafka.csproj" />
+    <Project Path="adapters/Crawler.Transport.Downloader/Crawler.Transport.Downloader.csproj" />
+    <Project Path="adapters/Crawler.Transport.Playwright/Crawler.Transport.Playwright.csproj" />
+  </Folder>
+  <Folder Name="/host/">
+    <Project Path="host/Crawler.Host/Crawler.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Crawler.Tests.Unit/Crawler.Tests.Unit.csproj" />
+    <Project Path="tests/Crawler.Tests.Contract/Crawler.Tests.Contract.csproj" />
+    <Project Path="tests/Crawler.Tests.Integration/Crawler.Tests.Integration.csproj" />
+    <Project Path="tests/Crawler.Tests.Fault/Crawler.Tests.Fault.csproj" />
+  </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Crawler.Benchmarks.Micro/Crawler.Benchmarks.Micro.csproj" />
+    <Project Path="benchmarks/Crawler.Benchmarks.EndToEnd/Crawler.Benchmarks.EndToEnd.csproj" />
+    <Project Path="benchmarks/Crawler.Benchmarks.WorkloadServer/Crawler.Benchmarks.WorkloadServer.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Crawler.Samples/Crawler.Samples.csproj" />
+  </Folder>
+</Solution>

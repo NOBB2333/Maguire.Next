@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>RabbitMQ messaging adapter via RabbitMQ.Client with publisher confirms, consumer acknowledgements, and wakeups.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+<PackageReference Include="RabbitMQ.Client" />
+  </ItemGroup>
+</Project>

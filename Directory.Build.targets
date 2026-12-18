@@ -1,0 +1,7 @@
+<Project>
+  <!-- Placeholder for shared post-project build targets (API diff, lockfile validation, etc.). -->
+  <Target Name="VerifyNet11Only" BeforeTargets="Build" Condition="'$(AllowGeneratorTfmOverride)' != 'true'">
+    <Error Condition="'$(TargetFramework)' != 'net11.0'"
+           Text="All Crawler.Framework projects MUST target net11.0 per TECHNICAL-SPEC.md §2.5 (got '$(TargetFramework)' in $(MSBuildProjectName))." />
+  </Target>
+</Project>

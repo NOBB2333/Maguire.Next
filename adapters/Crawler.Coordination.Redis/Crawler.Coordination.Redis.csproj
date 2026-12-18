@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Redis/Garnet coordination adapter via StackExchange.Redis for caching, wakeups, and optional atomic quotas.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+<PackageReference Include="StackExchange.Redis" />
+  </ItemGroup>
+</Project>

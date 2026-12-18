@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>Local, embedded, and remote SDK sample spiders demonstrating dynamic APIs, files, incremental runs, and external integration.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Hosting\Crawler.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Sdk\Crawler.Sdk.csproj" />
+    <ProjectReference Include="..\..\adapters\Crawler.Persistence.Sqlite\Crawler.Persistence.Sqlite.csproj" />
+    <ProjectReference Include="..\..\adapters\Crawler.Storage.Local\Crawler.Storage.Local.csproj" />
+  </ItemGroup>
+</Project>

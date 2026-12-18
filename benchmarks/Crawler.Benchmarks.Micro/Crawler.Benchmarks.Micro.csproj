@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Description>BenchmarkDotNet microbenchmarks for queues, hashes, bitmaps, filters, IDs, timing wheels, parsing, and allocations.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Frontier\Crawler.Frontier.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Parsing\Crawler.Parsing.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Runtime\Crawler.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Scheduling\Crawler.Scheduling.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+  </ItemGroup>
+</Project>
