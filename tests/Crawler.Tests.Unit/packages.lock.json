@@ -13,6 +13,16 @@
           "xunit.extensibility.execution": "[2.4.1, 3.0.0)"
         }
       },
+      "Microsoft.CodeAnalysis.CSharp": {
+        "type": "Direct",
+        "requested": "[5.12.0, )",
+        "resolved": "5.12.0",
+        "contentHash": "6W6vBcpQFjlxog+KUGNM2fFy+XA2StC1PtnkEkechk68vFy3a28tGjEdnoA7NrxhMdr8a+zh/AmiUtBAmdkQPg==",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.Analyzers": "5.9.0",
+          "Microsoft.CodeAnalysis.Common": "[5.12.0]"
+        }
+      },
       "Microsoft.NET.Test.Sdk": {
         "type": "Direct",
         "requested": "[18.13.0, )",
@@ -98,6 +108,14 @@
         "contentHash": "wBrAnuof1uyMkcwq+JVfW43OurwoIQicE9HR5krFF22MinbeRueg1LUjIs4r5CC/ROtlEzX0/1KKhJ/TqijaRg==",
         "dependencies": {
           "Microsoft.Net.Http.Headers": "11.0.1"
+        }
+      },
+      "Microsoft.CodeAnalysis.Common": {
+        "type": "Transitive",
+        "resolved": "5.12.0",
+        "contentHash": "0C7o9ys497xp0kZ64sL7C6nY/5WPQlxia28VlezdonBmjxbC6mIovAYs8mBoh/QooxBBZQCo/wMuZnV1kNk9GA==",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.Analyzers": "5.9.0"
         }
       },
       "Microsoft.CodeCoverage": {
@@ -393,6 +411,9 @@
           "System.IO.Hashing": "[11.0.1, )"
         }
       },
+      "crawler.generators": {
+        "type": "Project"
+      },
       "crawler.hosting": {
         "type": "Project",
         "dependencies": {
@@ -515,6 +536,12 @@
           "Microsoft.Extensions.Hosting": "11.0.1",
           "Microsoft.OpenApi": "[3.11.0, 4.0.0)"
         }
+      },
+      "Microsoft.CodeAnalysis.Analyzers": {
+        "type": "CentralTransitive",
+        "requested": "[5.12.0, )",
+        "resolved": "5.12.0",
+        "contentHash": "9tqr42A8A0CdhIJylAW9/Ca6Bd+kZPXQbWVBxl5CaklvUIdjdN1jYKsmCNvW1GsvnJalug4kfvFPsW17wjhCGA=="
       },
       "Microsoft.Extensions.Http": {
         "type": "CentralTransitive",

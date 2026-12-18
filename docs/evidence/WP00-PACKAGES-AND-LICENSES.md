@@ -82,8 +82,8 @@
 
 | Package | Locked Version | License | Published (UTC) | Authors | Reported TFMs | Consuming Project(s) | Compliance Rationale |
 |---|---|---|---|---|---|---|---|
-| `Microsoft.CodeAnalysis.CSharp` | `5.13.0` | MIT | 2026-12-14T22:50:52.017Z | Microsoft | `net10.0,.NETStandard2.0` | `Crawler.Generators` (`PrivateAssets=all`) | Roslyn incremental generator API for compile-time Spider/Operation/Handler registration (§2.1). |
-| `Microsoft.CodeAnalysis.Analyzers` | `5.13.0` | MIT | 2026-12-14T22:50:45.6Z | Microsoft | *(analyzer-only package)* | `Crawler.Generators` (`PrivateAssets=all`) | Roslyn extended analyzer correctness rules (`EnforceExtendedAnalyzerRules=true`). |
+| `Microsoft.CodeAnalysis.CSharp` | `5.12.0` | MIT | 2026-11-13T21:52:03.82Z | Microsoft | `net10.0,.NETStandard2.0` | `Crawler.Generators` (`PrivateAssets=all`), `Crawler.Tests.Unit` | Roslyn incremental generator API aligned to `.NET SDK 11.0.101` compiler `5.12.0.0` (ADR-0001). |
+| `Microsoft.CodeAnalysis.Analyzers` | `5.12.0` | MIT | 2026-11-13T21:51:56.177Z | Microsoft | *(analyzer-only package)* | `Crawler.Generators` (`PrivateAssets=all`) | Roslyn extended analyzer correctness rules (`EnforceExtendedAnalyzerRules=true`, ADR-0001). |
 
 ### 2.9 Testing & Benchmarking (Non-Production Only)
 

@@ -452,11 +452,31 @@ public sealed partial class ArchitectureDependencyTests
                 violations.Add($"{relPath} must not use <TargetFrameworks> multi-targeting (§2.5).");
             }
 
+            var isGeneratorProject = string.Equals(
+                relPath,
+                "src/Crawler.Generators/Crawler.Generators.csproj",
+                StringComparison.OrdinalIgnoreCase);
+
             foreach (var tfm in doc.Descendants().Where(static e => e.Name.LocalName == "TargetFramework"))
             {
-                if (!string.Equals(tfm.Value.Trim(), "net11.0", StringComparison.Ordinal))
+                var value = tfm.Value.Trim();
+                if (isGeneratorProject)
                 {
-                    violations.Add($"{relPath} overrides <TargetFramework> to '{tfm.Value.Trim()}' (only net11.0 is permitted).");
+                    // ADR-0001: Roslyn compiler host mandates netstandard2.0 (RS1041) solely for Crawler.Generators.
+                    if (!string.Equals(value, "netstandard2.0", StringComparison.Ordinal))
+                    {
+                        violations.Add($"{relPath} must target netstandard2.0 per ADR-0001 (got '{value}').");
+                    }
+
+                    var allowOverride = doc.Descendants().FirstOrDefault(static e => e.Name.LocalName == "AllowGeneratorTfmOverride");
+                    if (allowOverride is null || !string.Equals(allowOverride.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        violations.Add($"{relPath} must set <AllowGeneratorTfmOverride>true</AllowGeneratorTfmOverride> per ADR-0001.");
+                    }
+                }
+                else if (!string.Equals(value, "net11.0", StringComparison.Ordinal))
+                {
+                    violations.Add($"{relPath} overrides <TargetFramework> to '{value}' (only net11.0 is permitted).");
                 }
             }
         }

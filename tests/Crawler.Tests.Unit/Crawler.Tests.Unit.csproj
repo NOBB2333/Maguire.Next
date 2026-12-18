@@ -9,6 +9,7 @@
     <ProjectReference Include="..\..\src\Crawler.Cluster\Crawler.Cluster.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Delivery\Crawler.Delivery.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Frontier\Crawler.Frontier.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Generators\Crawler.Generators.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Hosting\Crawler.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Parsing\Crawler.Parsing.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Runtime\Crawler.Runtime.csproj" />
@@ -19,6 +20,7 @@
 
   <ItemGroup>
     <PackageReference Include="FsCheck.Xunit" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio">

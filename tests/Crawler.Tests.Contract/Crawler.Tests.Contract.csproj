@@ -5,6 +5,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crawler.Abstractions\Crawler.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\Crawler.Generators\Crawler.Generators.csproj"
+                      OutputItemType="Analyzer"
+                      ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\Crawler.Hosting\Crawler.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Parsing\Crawler.Parsing.csproj" />
     <ProjectReference Include="..\..\src\Crawler.Runtime\Crawler.Runtime.csproj" />

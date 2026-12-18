@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>Roslyn incremental source generator and diagnostics for static Spider, Operation, and Handler registration.</Description>
+    <!-- ADR-0001: Roslyn compiler host mandates netstandard2.0 (RS1041); LangVersion remains 15.0 for .NET 11 compiler only. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <AllowGeneratorTfmOverride>true</AllowGeneratorTfmOverride>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
   </PropertyGroup>

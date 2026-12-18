@@ -46,9 +46,9 @@
     <PackageVersion Include="Google.Protobuf" Version="3.37.0" />
     <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
 
-    <!-- Roslyn Source Generator -->
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.13.0" />
+    <!-- Roslyn Source Generator (aligned to .NET SDK 11.0.101 Roslyn 5.12.0 per ADR-0001) -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.12.0" />
 
     <!-- Testing & Benchmarking -->
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
