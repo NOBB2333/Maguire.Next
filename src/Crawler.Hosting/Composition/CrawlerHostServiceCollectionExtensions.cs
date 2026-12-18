@@ -2,6 +2,12 @@ using Crawler.Abstractions.Observability;
 using Crawler.Abstractions.Ports;
 using Crawler.Abstractions.Resources;
 using Crawler.Hosting.Logging;
+using Crawler.Hosting.Plugins.Development;
+using Crawler.Hosting.Plugins.Discovery;
+using Crawler.Hosting.Plugins.Lifecycle;
+using Crawler.Hosting.Plugins.Loading;
+using Crawler.Hosting.Plugins.Packaging;
+using Crawler.Hosting.Plugins.Registry;
 using Crawler.Runtime.Execution;
 using Crawler.Runtime.Observability;
 using Crawler.Sdk.Registration;
@@ -123,6 +129,63 @@ public static class CrawlerHostServiceCollectionExtensions
             sp.GetRequiredService<PipelineProcessor>(),
             sp.GetRequiredService<ExecutionObserverDispatcher>(),
             options.TimeProvider));
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the Spider Package packaging, atomic staging installer, collectible ALC plugin loader,
+    /// formal plugin lifecycle registry, drop-directory reconciler, and isolated development session manager (Design 05–07).
+    /// </summary>
+    public static IServiceCollection AddCrawlerPluginRuntime(
+        this IServiceCollection services,
+        Action<PluginPackagingOptions>? configurePackaging = null,
+        Action<PackageReconciliationOptions>? configureReconciliation = null,
+        Action<DevelopmentSessionOptions>? configureDevelopment = null,
+        TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var packagingOptions = new PluginPackagingOptions();
+        configurePackaging?.Invoke(packagingOptions);
+        packagingOptions.Validate();
+
+        var reconciliationOptions = new PackageReconciliationOptions();
+        configureReconciliation?.Invoke(reconciliationOptions);
+
+        var devOptions = new DevelopmentSessionOptions();
+        configureDevelopment?.Invoke(devOptions);
+        devOptions.Validate();
+
+        services.TryAddSingleton(packagingOptions);
+        services.TryAddSingleton(reconciliationOptions);
+        services.TryAddSingleton(devOptions);
+
+        services.TryAddSingleton(sp => new SpiderPackagePacker(sp.GetRequiredService<PluginPackagingOptions>()));
+        services.TryAddSingleton(sp => new SpiderPackageStagingInstaller(sp.GetRequiredService<PluginPackagingOptions>()));
+        services.TryAddSingleton(sp => new CollectibleAlcPluginLoader(
+            sp.GetRequiredService<PluginPackagingOptions>(),
+            timeProvider ?? sp.GetService<TimeProvider>()));
+        services.TryAddSingleton<IPluginLoader>(sp => sp.GetRequiredService<CollectibleAlcPluginLoader>());
+
+        services.TryAddSingleton(sp => new FileBackedPluginStateStore(
+            sp.GetRequiredService<PluginPackagingOptions>().RegistryStateFilePath,
+            sp.GetRequiredService<PluginPackagingOptions>().CurrentSdkVersion));
+        services.TryAddSingleton(sp => new PluginLifecycleManager(
+            sp.GetRequiredService<CollectibleAlcPluginLoader>(),
+            sp.GetRequiredService<SpiderPackageStagingInstaller>(),
+            sp.GetRequiredService<FileBackedPluginStateStore>(),
+            timeProvider ?? sp.GetService<TimeProvider>()));
+        services.TryAddSingleton<IPluginRegistry>(sp => sp.GetRequiredService<PluginLifecycleManager>());
+
+        services.TryAddSingleton(sp => new PackageDirectoryReconciler(
+            sp.GetRequiredService<PluginLifecycleManager>(),
+            sp.GetRequiredService<PackageReconciliationOptions>()));
+
+        services.TryAddSingleton(sp => new DevelopmentSessionManager(
+            sp.GetRequiredService<SpiderPackageStagingInstaller>(),
+            sp.GetRequiredService<DevelopmentSessionOptions>(),
+            timeProvider ?? sp.GetService<TimeProvider>()));
 
         return services;
     }
