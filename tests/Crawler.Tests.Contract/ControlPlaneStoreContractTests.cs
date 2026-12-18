@@ -22,7 +22,8 @@ public sealed class ControlPlaneStoreContractTests
         var first = await store.MigrateAsync();
         Assert.Contains(SqliteMigrationRunner.ControlPlaneSchemaVersion, first);
         Assert.Contains(SqliteMigrationRunner.AssetCatalogSchemaVersion, first);
-        Assert.Equal(4, first.Count);
+        Assert.Contains(SqliteMigrationRunner.ColdStorageSchemaVersion, first);
+        Assert.Equal(5, first.Count);
 
         var second = await store.MigrateAsync();
         Assert.Empty(second);

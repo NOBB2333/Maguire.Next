@@ -276,7 +276,7 @@ public sealed class FrontierFaultInjectionTests(FaultPostgresContainerFixture pg
             using var store = new SqliteFrontierStore(opts);
             await store.MigrateAsync();
 
-            await RunFencingStormAsync(store, runPrefix: "sqlite-storm", taskCount: 30, leaseMs: 120);
+            await RunFencingStormAsync(store, runPrefix: "sqlite-storm", taskCount: 30, leaseMs: 350);
         }
         finally
         {

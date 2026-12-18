@@ -427,6 +427,23 @@ public sealed class SqliteSchedulePlanStore : ISchedulePlanStore, IDisposable
                                     : RunStateMachine.Transition(activeState.Value, RunState.Cancelling);
                                 var cancelledState = RunStateMachine.Transition(cancellingState, RunState.Cancelled);
 
+                                // WP06-04: Transition non-terminal cold blocks for replaced run to Cancelled in the same transaction!
+                                await using (var cancelBlocks = conn.CreateCommand())
+                                {
+                                    cancelBlocks.Transaction = tx;
+                                    cancelBlocks.CommandText =
+                                        """
+                                        UPDATE frontier_block
+                                        SET status = 4,
+                                            updated_at_utc = @now
+                                        WHERE run_id = @rid
+                                          AND status IN (0, 1, 2);
+                                        """;
+                                    cancelBlocks.Parameters.AddWithValue("@now", nowTicks);
+                                    cancelBlocks.Parameters.AddWithValue("@rid", activeRunId.Value);
+                                    await cancelBlocks.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                                }
+
                                 await using (var cancelTasks = conn.CreateCommand())
                                 {
                                     cancelTasks.Transaction = tx;

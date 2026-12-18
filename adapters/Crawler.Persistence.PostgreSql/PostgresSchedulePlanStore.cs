@@ -469,6 +469,23 @@ public sealed class PostgresSchedulePlanStore : ISchedulePlanStore, IAsyncDispos
                                 : RunStateMachine.Transition(activeRunState.Value, RunState.Cancelling);
                             var cancelledState = RunStateMachine.Transition(cancellingState, RunState.Cancelled);
 
+                            // WP06-04: Transition non-terminal cold blocks for replaced run to Cancelled (runtime.run -> frontier.block -> runtime.task).
+                            await using (var cancelBlocksCmd = new NpgsqlCommand(
+                                """
+                                UPDATE frontier.block
+                                SET status = 4,
+                                    updated_at = clock_timestamp()
+                                WHERE run_id = @rid
+                                  AND status IN (0, 1, 2);
+                                """,
+                                conn,
+                                tx))
+                            {
+                                cancelBlocksCmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                                cancelBlocksCmd.Parameters.AddWithValue("@rid", activeRunId.Value);
+                                await cancelBlocksCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                            }
+
                             await using (var cancelTasksCmd = new NpgsqlCommand(
                                 """
                                 WITH target AS (

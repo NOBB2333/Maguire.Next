@@ -67,6 +67,13 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
     public SqliteAssetCatalogStore CreateAssetCatalogStore() =>
         new(_context, ownsContext: false);
 
+    /// <summary>Creates a shared-gate <see cref="SqliteTaskBlockStore"/> bound to this store's single-writer WAL gate.</summary>
+    public SqliteTaskBlockStore CreateTaskBlockStore() =>
+        new(_context, ownsContext: false, _timeProvider, _externalIdAllocator);
+
+    internal SqliteTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
+        new(_context, ownsContext: false, _timeProvider, _externalIdAllocator, faultInjectionHook);
+
     /// <summary>Applies SQLite WAL PRAGMAs and idempotent schema migrations using this store's serialized write gate.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new SqliteMigrationRunner(_context).MigrateAsync(ct);
@@ -424,6 +431,23 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                 var cancellingState = RunStateMachine.Transition(run.State, RunState.Cancelling);
                 var cancelledState = RunStateMachine.Transition(cancellingState, RunState.Cancelled);
                 var nextRevision = run.Revision.Next();
+
+                // WP06-04: Transition non-terminal cold blocks for this run to Cancelled inside the same transaction!
+                await using (var cancelBlocks = conn.CreateCommand())
+                {
+                    cancelBlocks.Transaction = tx;
+                    cancelBlocks.CommandText =
+                        """
+                        UPDATE frontier_block
+                        SET status = 4,
+                            updated_at_utc = @now
+                        WHERE run_id = @runId
+                          AND status IN (0, 1, 2);
+                        """;
+                    cancelBlocks.Parameters.AddWithValue("@now", nowTicks);
+                    cancelBlocks.Parameters.AddWithValue("@runId", runId.Value);
+                    await cancelBlocks.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
 
                 // O(active) synchronous cancellation fence: cancel ONLY currently Leased/Running tasks
                 // (bounded by active worker concurrency — never a synchronous million-row full-table rewrite per §7.4, R05, WP02-F12).
@@ -2544,13 +2568,14 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
         long duplicate = 0;
         long unexpanded = 0;
         long transferPending = 0;
+        long skippedCancelled = 0;
 
         await using (var runCmd = conn.CreateCommand())
         {
             runCmd.Transaction = tx;
             runCmd.CommandText =
                 """
-                SELECT discovered_count, admitted_count, duplicate_count, unexpanded_count, transfer_pending_count
+                SELECT discovered_count, admitted_count, duplicate_count, unexpanded_count, transfer_pending_count, skipped_cancelled_count
                 FROM runtime_run
                 WHERE run_id = @runId;
                 """;
@@ -2563,6 +2588,7 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
                 duplicate = reader.GetInt64(2);
                 unexpanded = reader.GetInt64(3);
                 transferPending = reader.GetInt64(4);
+                skippedCancelled = reader.GetInt64(5);
             }
         }
 
@@ -2644,13 +2670,18 @@ public sealed class SqliteFrontierStore : IFrontierStore, IDisposable
             allProducersSealed = unsealedCount == 0;
         }
 
-        // Reconcile unswept non-terminal queued tasks into Cancelled when Run is Cancelled/Cancelling (WP02-F12).
+        // WP06-04: Include pre-expansion Cancel overrides so progress.Cancelled and TryFinalizeRunAsync
+        // (Succeeded vs CompletedWithErrors) are 100% deterministic regardless of R18 race order!
+        cancelled += skippedCancelled;
+
+        // Reconcile unswept non-terminal queued tasks AND unexpanded cold block ordinals into Cancelled when Run is Cancelled/Cancelling (WP02-F12, WP06-04).
         if (runState is RunState.Cancelled or RunState.Cancelling)
         {
-            cancelled += blocked + ready + retryWait;
+            cancelled += blocked + ready + retryWait + unexpanded;
             blocked = 0;
             ready = 0;
             retryWait = 0;
+            unexpanded = 0;
             oldestReadyTicks = null;
         }
 

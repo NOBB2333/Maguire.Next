@@ -100,6 +100,24 @@ public interface IObjectStore
 }
 
 /// <summary>
+/// Optional prefix-enumeration capability implemented by <see cref="IObjectStore"/> backends (Local NVMe, S3)
+/// enabling immutable per-segment manifest discovery without shared mutable catalog files (TECHNICAL-SPEC.md §7.3, WP06-02).
+/// </summary>
+public interface IObjectStorePrefixLister
+{
+    /// <summary>
+    /// Lists committed <see cref="ObjectKey"/> entries strictly inside <paramref name="tenantId"/> and
+    /// <paramref name="namespace"/> whose relative <see cref="ObjectKey.Key"/> starts with <paramref name="keyPrefix"/>.
+    /// </summary>
+    ValueTask<IReadOnlyList<ObjectKey>> ListByPrefixAsync(
+        TenantId tenantId,
+        string @namespace,
+        string keyPrefix,
+        int limit = 10_000,
+        CancellationToken ct = default);
+}
+
+/// <summary>
 /// Durable catalog port managing download resume checkpoints, tenant-scoped CAS objects, business references,
 /// HTTP conditional URL validators, and refcount-safe orphan mark-sweep (TECHNICAL-SPEC.md §11.2, §12.5.2, R09).
 /// </summary>

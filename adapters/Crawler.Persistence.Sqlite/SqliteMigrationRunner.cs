@@ -20,6 +20,9 @@ public sealed class SqliteMigrationRunner
     /// <summary>Gets the identifier of the additive V004 asset catalog, CAS dedup, resume checkpoints, and URL validator migration.</summary>
     public const string AssetCatalogSchemaVersion = "V004_AssetCatalogAndCheckpoints";
 
+    /// <summary>Gets the identifier of the additive V005 L3 cold segment manifests, task blocks, overrides, and block-ordinal task lineage migration.</summary>
+    public const string ColdStorageSchemaVersion = "V005_ColdSegmentsAndTaskBlocks";
+
     private readonly SqlitePersistenceOptions _options;
     private readonly SqliteConnectionContext? _sharedContext;
 
@@ -157,6 +160,24 @@ public sealed class SqliteMigrationRunner
 
                     applied.Add(AssetCatalogSchemaVersion);
                 }
+
+                var v005Applied = await IsMigrationAppliedAsync(conn, tx, ColdStorageSchemaVersion, token)
+                    .ConfigureAwait(false);
+                if (!v005Applied)
+                {
+                    await ApplyV005ColdStorageMigrationAsync(conn, tx, token).ConfigureAwait(false);
+
+                    await using var insertV005 = conn.CreateCommand();
+                    insertV005.Transaction = tx;
+                    insertV005.CommandText =
+                        "INSERT INTO schema_migrations (version, description, applied_at_utc) VALUES (@v, @d, @t);";
+                    insertV005.Parameters.AddWithValue("@v", ColdStorageSchemaVersion);
+                    insertV005.Parameters.AddWithValue("@d", "Additive V005 L3 cold segment manifests, task block manifests, block ordinal overrides, and runtime_task block lineage");
+                    insertV005.Parameters.AddWithValue("@t", DateTimeOffset.UtcNow.UtcTicks);
+                    await insertV005.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+
+                    applied.Add(ColdStorageSchemaVersion);
+                }
             },
             ct).ConfigureAwait(false);
 
@@ -243,6 +264,21 @@ public sealed class SqliteMigrationRunner
             .ConfigureAwait(false);
 
         await ExecuteSqlAsync(conn, tx, V004AssetCatalogTablesAndIndexesSql, ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask ApplyV005ColdStorageMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        await EnsureColumnExistsAsync(conn, tx, "runtime_task", "block_id", "TEXT NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_task", "block_ordinal", "INTEGER NULL", ct)
+            .ConfigureAwait(false);
+        await EnsureColumnExistsAsync(conn, tx, "runtime_run", "skipped_cancelled_count", "INTEGER NOT NULL DEFAULT 0", ct)
+            .ConfigureAwait(false);
+
+        await ExecuteSqlAsync(conn, tx, V005ColdStorageTablesAndIndexesSql, ct).ConfigureAwait(false);
     }
 
     private static async ValueTask EnsureColumnExistsAsync(
@@ -833,5 +869,70 @@ public sealed class SqliteMigrationRunner
             updated_at_utc INTEGER NOT NULL,
             PRIMARY KEY (tenant_id, source_id, auth_scope, canonical_url)
         );
+        """;
+
+    private const string V005ColdStorageTablesAndIndexesSql =
+        """
+        CREATE TABLE IF NOT EXISTS frontier_segment_manifest (
+            segment_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL DEFAULT '',
+            partition_id INTEGER NOT NULL,
+            store_id TEXT NOT NULL,
+            object_key TEXT NOT NULL,
+            format_version INTEGER NOT NULL,
+            record_count INTEGER NOT NULL,
+            total_bytes INTEGER NOT NULL,
+            sha256_hex TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            status INTEGER NOT NULL DEFAULT 0,
+            sealed_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_segment_manifest_part_status
+            ON frontier_segment_manifest (partition_id, status, segment_id);
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_segment_manifest_tenant_status
+            ON frontier_segment_manifest (tenant_id, status, segment_id);
+
+        CREATE TABLE IF NOT EXISTS frontier_block (
+            block_id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES runtime_run(run_id),
+            tenant_id TEXT NOT NULL,
+            partition_id INTEGER NOT NULL,
+            source_id TEXT NOT NULL,
+            layout INTEGER NOT NULL,
+            segment_id TEXT NOT NULL,
+            store_id TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            total_ordinals INTEGER NOT NULL,
+            cursor_ordinal INTEGER NOT NULL DEFAULT 0,
+            priority_class INTEGER NOT NULL DEFAULT 1,
+            default_due_at_utc INTEGER NULL,
+            sha256_hex TEXT NOT NULL,
+            schema_hash TEXT NOT NULL,
+            status INTEGER NOT NULL DEFAULT 1,
+            created_at_utc INTEGER NOT NULL,
+            updated_at_utc INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_block_run_expandable
+            ON frontier_block (run_id, status, priority_class DESC, default_due_at_utc, block_id);
+
+        CREATE TABLE IF NOT EXISTS frontier_block_override (
+            block_id TEXT NOT NULL REFERENCES frontier_block(block_id),
+            tenant_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+            override_kind INTEGER NOT NULL,
+            new_priority INTEGER NULL,
+            new_due_at_utc INTEGER NULL,
+            revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+            created_at_utc INTEGER NOT NULL,
+            PRIMARY KEY (block_id, ordinal)
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_runtime_task_block_ordinal
+            ON runtime_task (block_id, block_ordinal)
+            WHERE block_id IS NOT NULL;
         """;
 }

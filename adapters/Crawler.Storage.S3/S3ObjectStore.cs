@@ -8,6 +8,7 @@ using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Crawler.Abstractions.Assets;
+using Crawler.Abstractions.Identifiers;
 
 namespace Crawler.Storage.S3;
 
@@ -17,7 +18,7 @@ namespace Crawler.Storage.S3;
 /// and MinIO-compatible endpoints with capability advertisement, conditional create (<c>If-None-Match: *</c>),
 /// SHA-256 verification, byte-range reads, full multipart uploads, and staging orphan discovery (TECHNICAL-SPEC.md §12.5.2).
 /// </summary>
-public sealed class S3ObjectStore : IObjectStore, IDisposable
+public sealed class S3ObjectStore : IObjectStore, IObjectStorePrefixLister, IDisposable
 {
     private const string Sha256MetadataKey = "crawler-sha256";
     private const int CopyBufferBytes = 64 * 1024;
@@ -726,6 +727,77 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
             throw MapS3Exception(ex, "ListObjectsV2 staging orphan scan");
         }
 
+        return results;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ObjectKey>> ListByPrefixAsync(
+        TenantId tenantId,
+        string @namespace,
+        string keyPrefix,
+        int limit = 10_000,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!tenantId.IsValid)
+        {
+            throw new ArgumentException("TenantId must be initialized.", nameof(tenantId));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(@namespace);
+        ArgumentNullException.ThrowIfNull(keyPrefix);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ct.ThrowIfCancellationRequested();
+
+        var probeKey = new ObjectKey(tenantId, @namespace, "probe");
+        var normalizedPrefix = keyPrefix.Replace('\\', '/');
+        var fullPrefix = $"tenants/{probeKey.EscapedTenantId}/{probeKey.Namespace}/{normalizedPrefix}";
+
+        var results = new List<ObjectKey>();
+        string? continuationToken = null;
+        try
+        {
+            while (results.Count < limit)
+            {
+                var req = new ListObjectsV2Request
+                {
+                    BucketName = _options.BucketName,
+                    Prefix = fullPrefix,
+                    MaxKeys = Math.Min(1000, limit - results.Count),
+                    ContinuationToken = continuationToken,
+                };
+
+                var resp = await _client.ListObjectsV2Async(req, ct).ConfigureAwait(false);
+                if (resp.S3Objects is not null)
+                {
+                    for (var i = 0; i < resp.S3Objects.Count && results.Count < limit; i++)
+                    {
+                        var objKey = resp.S3Objects[i].Key;
+                        if (ObjectKey.TryParseFullPath(objKey, out var parsed) &&
+                            parsed is not null &&
+                            parsed.TenantId == tenantId &&
+                            string.Equals(parsed.Namespace, probeKey.Namespace, StringComparison.Ordinal) &&
+                            parsed.Key.StartsWith(normalizedPrefix, StringComparison.Ordinal))
+                        {
+                            results.Add(parsed);
+                        }
+                    }
+                }
+
+                if (resp.IsTruncated != true || string.IsNullOrEmpty(resp.NextContinuationToken))
+                {
+                    break;
+                }
+
+                continuationToken = resp.NextContinuationToken;
+            }
+        }
+        catch (AmazonS3Exception ex)
+        {
+            throw MapS3Exception(ex, $"ListObjectsV2 prefix '{fullPrefix}'");
+        }
+
+        results.Sort();
         return results;
     }
 

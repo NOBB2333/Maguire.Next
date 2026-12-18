@@ -84,6 +84,13 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
     public PostgresAssetCatalogStore CreateAssetCatalogStore() =>
         new(_options, _dataSource);
 
+    /// <summary>Creates a shared-pool <see cref="PostgresTaskBlockStore"/> backed by this store's <see cref="NpgsqlDataSource"/> and Hi/Lo ID allocator.</summary>
+    public PostgresTaskBlockStore CreateTaskBlockStore() =>
+        new(_options, _dataSource, _externalIdAllocator, AllocateTaskIdsOutsideTxAsync);
+
+    internal PostgresTaskBlockStore CreateTaskBlockStore(Func<string, CancellationToken, ValueTask>? faultInjectionHook) =>
+        new(_options, _dataSource, _externalIdAllocator, AllocateTaskIdsOutsideTxAsync, faultInjectionHook);
+
     /// <summary>Runs advisory-lock guarded PostgreSQL schema migrations using this store's connection pool.</summary>
     public ValueTask<IReadOnlyList<string>> MigrateAsync(CancellationToken ct = default) =>
         new PostgresMigrationRunner(_options, _dataSource).MigrateAsync(ct);
@@ -472,6 +479,24 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
             var cancellingState = RunStateMachine.Transition(run.State, RunState.Cancelling);
             var cancelledState = RunStateMachine.Transition(cancellingState, RunState.Cancelled);
             var nextRevision = run.Revision.Next();
+
+            // WP06-04: Transition non-terminal cold blocks for this run to Cancelled in the same transaction
+            // respecting total lock order: runtime.run -> frontier.block -> runtime.task!
+            await using (var cancelBlocks = new NpgsqlCommand(
+                """
+                UPDATE frontier.block
+                SET status = 4,
+                    updated_at = clock_timestamp()
+                WHERE run_id = @runId
+                  AND status IN (0, 1, 2);
+                """,
+                conn,
+                tx))
+            {
+                cancelBlocks.CommandTimeout = _options.CommandTimeoutSeconds;
+                cancelBlocks.Parameters.AddWithValue("@runId", runId.Value);
+                await cancelBlocks.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
 
             // O(active) synchronous cancellation fence: cancel ONLY currently Leased/Running tasks
             // (bounded by active worker concurrency — zero synchronous million-row table rewrite per §7.4, R05, WP02-F12).
@@ -3293,6 +3318,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
         long duplicate = 0;
         long unexpanded = 0;
         long transferPending = 0;
+        long skippedCancelled = 0;
 
         await using (var ctrCmd = new NpgsqlCommand(
             """
@@ -3300,7 +3326,8 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                    COALESCE(SUM(admitted_count), 0),
                    COALESCE(SUM(duplicate_count), 0),
                    COALESCE(SUM(unexpanded_count), 0),
-                   COALESCE(SUM(transfer_pending_count), 0)
+                   COALESCE(SUM(transfer_pending_count), 0),
+                   COALESCE(SUM(skipped_cancelled_count), 0)
             FROM runtime.run_partition_counters
             WHERE run_id = @runId;
             """,
@@ -3317,6 +3344,7 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
                 duplicate = reader.GetInt64(2);
                 unexpanded = reader.GetInt64(3);
                 transferPending = reader.GetInt64(4);
+                skippedCancelled = reader.GetInt64(5);
             }
         }
 
@@ -3383,13 +3411,18 @@ public sealed class PostgresFrontierStore : IFrontierStore, IAsyncDisposable, ID
             }
         }
 
-        // Reconcile unswept non-terminal rows into Cancelled when Run is Cancelled/Cancelling (WP02-F12).
+        // WP06-04: Include pre-expansion Cancel overrides so progress.Cancelled and TryFinalizeRunAsync
+        // (Succeeded vs CompletedWithErrors) are 100% deterministic regardless of R18 race order!
+        cancelled += skippedCancelled;
+
+        // Reconcile unswept non-terminal rows AND unexpanded cold block ordinals into Cancelled when Run is Cancelled/Cancelling (WP02-F12, WP06-04).
         if (runState is RunState.Cancelled or RunState.Cancelling)
         {
-            cancelled += blocked + ready + retryWait;
+            cancelled += blocked + ready + retryWait + unexpanded;
             blocked = 0;
             ready = 0;
             retryWait = 0;
+            unexpanded = 0;
             oldestReadyAt = null;
         }
 

@@ -21,6 +21,9 @@ public sealed class PostgresMigrationRunner
     /// <summary>Gets the version identifier of the additive V004 asset catalog, CAS dedup, resume checkpoints, and URL validator migration.</summary>
     public const string AssetCatalogSchemaVersion = "V004_AssetCatalogAndCheckpoints";
 
+    /// <summary>Gets the version identifier of the additive V005 L3 cold segment manifests, task blocks, overrides, and block-ordinal task lineage migration.</summary>
+    public const string ColdStorageSchemaVersion = "V005_ColdSegmentsAndTaskBlocks";
+
     private readonly PostgresPersistenceOptions _options;
     private readonly NpgsqlDataSource? _sharedDataSource;
 
@@ -162,6 +165,23 @@ public sealed class PostgresMigrationRunner
                     await recordV004Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
 
                     applied.Add(AssetCatalogSchemaVersion);
+                }
+
+                var v005Exists = await IsMigrationAppliedAsync(conn, tx, ColdStorageSchemaVersion, ct).ConfigureAwait(false);
+                if (!v005Exists)
+                {
+                    await ExecuteSqlAsync(conn, tx, V005ColdStorageSchemaSql, ct).ConfigureAwait(false);
+
+                    await using var recordV005Cmd = new NpgsqlCommand(
+                        "INSERT INTO runtime.schema_migrations (version, description, applied_at) VALUES (@v, @d, clock_timestamp());",
+                        conn,
+                        tx);
+                    recordV005Cmd.CommandTimeout = _options.CommandTimeoutSeconds;
+                    recordV005Cmd.Parameters.AddWithValue("@v", ColdStorageSchemaVersion);
+                    recordV005Cmd.Parameters.AddWithValue("@d", "Additive V005 L3 cold segment manifests, task block manifests, block ordinal overrides, and runtime.task block lineage");
+                    await recordV005Cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+                    applied.Add(ColdStorageSchemaVersion);
                 }
 
                 await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -916,5 +936,90 @@ public sealed class PostgresMigrationRunner
             updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
             PRIMARY KEY (tenant_id, source_id, auth_scope, canonical_url)
         );
+        """;
+
+    private const string V005ColdStorageSchemaSql =
+        """
+        ALTER TABLE frontier.segment_manifest
+            ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS store_id TEXT NOT NULL DEFAULT 'local',
+            ADD COLUMN IF NOT EXISTS object_key TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS total_bytes BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS sha256_hex TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS status SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS sealed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp();
+
+        UPDATE frontier.segment_manifest
+        SET total_bytes = byte_length,
+            sha256_hex = digest_sha256,
+            object_key = store_uri,
+            status = state,
+            sealed_at = created_at
+        WHERE sha256_hex = '' AND digest_sha256 <> '';
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_segment_manifest_part_status
+            ON frontier.segment_manifest (partition_id, status, segment_id);
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_segment_manifest_tenant_status
+            ON frontier.segment_manifest (tenant_id, status, segment_id);
+
+        DO $$
+        DECLARE fk_name TEXT;
+        BEGIN
+            FOR fk_name IN
+                SELECT tc.constraint_name
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.constraint_column_usage ccu
+                  ON tc.constraint_name = ccu.constraint_name
+                 AND tc.constraint_schema = ccu.constraint_schema
+                WHERE tc.table_schema = 'frontier'
+                  AND tc.table_name = 'block'
+                  AND tc.constraint_type = 'FOREIGN KEY'
+                  AND ccu.table_schema = 'frontier'
+                  AND ccu.table_name = 'segment_manifest'
+            LOOP
+                EXECUTE format('ALTER TABLE frontier.block DROP CONSTRAINT %I', fk_name);
+            END LOOP;
+        END $$;
+
+        ALTER TABLE frontier.block
+            ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS source_id TEXT NOT NULL DEFAULT 'default',
+            ADD COLUMN IF NOT EXISTS layout SMALLINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS store_id TEXT NOT NULL DEFAULT 'local',
+            ADD COLUMN IF NOT EXISTS total_ordinals BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS cursor_ordinal BIGINT NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS priority_class SMALLINT NOT NULL DEFAULT 1,
+            ADD COLUMN IF NOT EXISTS default_due_at TIMESTAMPTZ NULL,
+            ADD COLUMN IF NOT EXISTS sha256_hex TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS schema_hash TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS status SMALLINT NOT NULL DEFAULT 1;
+
+        CREATE INDEX IF NOT EXISTS ix_frontier_block_run_expandable
+            ON frontier.block (run_id, status, priority_class DESC, default_due_at, block_id);
+
+        CREATE TABLE IF NOT EXISTS frontier.block_override (
+            block_id TEXT NOT NULL REFERENCES frontier.block(block_id),
+            tenant_id TEXT NOT NULL,
+            ordinal BIGINT NOT NULL CHECK (ordinal >= 0),
+            override_kind SMALLINT NOT NULL,
+            new_priority SMALLINT NULL,
+            new_due_at TIMESTAMPTZ NULL,
+            revision BIGINT NOT NULL DEFAULT 1 CHECK (revision >= 1),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (block_id, ordinal)
+        );
+
+        ALTER TABLE runtime.task
+            ADD COLUMN IF NOT EXISTS block_id TEXT NULL,
+            ADD COLUMN IF NOT EXISTS block_ordinal BIGINT NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_runtime_task_block_ordinal
+            ON runtime.task (block_id, block_ordinal)
+            WHERE block_id IS NOT NULL;
+
+        ALTER TABLE runtime.run_partition_counters
+            ADD COLUMN IF NOT EXISTS skipped_cancelled_count BIGINT NOT NULL DEFAULT 0;
         """;
 }

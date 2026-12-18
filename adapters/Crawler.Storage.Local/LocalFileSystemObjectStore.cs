@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Crawler.Abstractions.Assets;
+using Crawler.Abstractions.Identifiers;
 using Microsoft.Win32.SafeHandles;
 
 namespace Crawler.Storage.Local;
@@ -15,7 +16,7 @@ namespace Crawler.Storage.Local;
 /// atomic fsync-then-move publication with race-safe <c>ConditionalCreate</c>, true <see cref="RandomAccess"/> range reads,
 /// and full staged multipart uploads (TECHNICAL-SPEC.md §12.5.2).
 /// </summary>
-public sealed class LocalFileSystemObjectStore : IObjectStore
+public sealed class LocalFileSystemObjectStore : IObjectStore, IObjectStorePrefixLister
 {
     private const int CopyBufferBytes = 64 * 1024;
     private const int WinErrorDiskFull = unchecked((int)0x80070070);
@@ -858,6 +859,97 @@ public sealed class LocalFileSystemObjectStore : IObjectStore
         }
 
         return results;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<ObjectKey>> ListByPrefixAsync(
+        TenantId tenantId,
+        string @namespace,
+        string keyPrefix,
+        int limit = 10_000,
+        CancellationToken ct = default)
+    {
+        if (!tenantId.IsValid)
+        {
+            throw new ArgumentException("TenantId must be initialized.", nameof(tenantId));
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(@namespace);
+        ArgumentNullException.ThrowIfNull(keyPrefix);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        ct.ThrowIfCancellationRequested();
+
+        // Validate namespace via ObjectKey rules without allowing traversal.
+        var probeKey = new ObjectKey(tenantId, @namespace, "probe");
+        var nsDir = Path.GetFullPath(Path.Combine(_rootDirectory, "tenants", probeKey.EscapedTenantId, probeKey.Namespace));
+        if (!nsDir.StartsWith(_rootWithSeparator, PathComparison))
+        {
+            throw new ObjectStoreException(ObjectStoreErrorKind.PathViolation, "Resolved prefix directory escaped RootDirectory.");
+        }
+
+        if (!Directory.Exists(nsDir))
+        {
+            return ValueTask.FromResult<IReadOnlyList<ObjectKey>>([]);
+        }
+
+        EnsureExistingPathChainSafe(nsDir);
+        var normalizedPrefix = keyPrefix.Replace('\\', '/');
+        var results = new List<ObjectKey>();
+        var pendingDirs = new Stack<string>();
+        pendingDirs.Push(nsDir);
+
+        while (pendingDirs.Count > 0 && results.Count < limit)
+        {
+            ct.ThrowIfCancellationRequested();
+            var currentDir = pendingDirs.Pop();
+
+            IEnumerable<string> subDirs;
+            IEnumerable<string> files;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(currentDir, "*", SearchOption.TopDirectoryOnly);
+                files = Directory.EnumerateFiles(currentDir, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var subDir in subDirs)
+            {
+                if (!IsReparsePoint(subDir))
+                {
+                    pendingDirs.Push(subDir);
+                }
+            }
+
+            foreach (var file in files)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (results.Count >= limit)
+                {
+                    break;
+                }
+
+                if (IsReparsePoint(file))
+                {
+                    continue;
+                }
+
+                var relPath = Path.GetRelativePath(_rootDirectory, file).Replace('\\', '/');
+                if (ObjectKey.TryParseFullPath(relPath, out var parsed) &&
+                    parsed is not null &&
+                    parsed.TenantId == tenantId &&
+                    string.Equals(parsed.Namespace, probeKey.Namespace, StringComparison.Ordinal) &&
+                    parsed.Key.StartsWith(normalizedPrefix, StringComparison.Ordinal))
+                {
+                    results.Add(parsed);
+                }
+            }
+        }
+
+        results.Sort();
+        return ValueTask.FromResult<IReadOnlyList<ObjectKey>>(results);
     }
 
     private string ResolveAndVerifyTargetPath(ObjectKey key)

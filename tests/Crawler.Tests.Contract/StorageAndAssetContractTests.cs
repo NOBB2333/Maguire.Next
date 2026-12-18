@@ -784,7 +784,7 @@ public sealed class StorageAndAssetContractTests
     /// and implementing PUT (+ If-None-Match: * -> 412), GET (+ Range -> 206), HEAD, DELETE,
     /// CreateMultipartUpload/UploadPart/CompleteMultipartUpload/AbortMultipartUpload, ListObjectsV2, and 503 throttling.
     /// </summary>
-    private sealed class LoopbackS3WireServer : IAsyncDisposable
+    internal sealed class LoopbackS3WireServer : IAsyncDisposable
     {
         private readonly WebApplication _app;
         private readonly ConcurrentDictionary<string, StoredS3Object> _objects = new(StringComparer.Ordinal);
