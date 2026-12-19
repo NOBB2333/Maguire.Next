@@ -8,7 +8,9 @@ out/
 *.sln.docstates
 .vs/
 .idea/
+.vscode/
 *.DotSettings.user
+*.binlog
 TestResults/
 BenchmarkDotNet.Artifacts/
 coverage/
@@ -34,6 +36,16 @@ benchmarks/results/**/raw/*.seg
 *.sqlite-wal
 logs/
 *.log
+*.log.*
+*.ndjson
+*.jsonl
+*.tmp
+*.bak
+
+# Local AI coding agent scratch dirs
+.claude/
+.cursor/
+.gemini/
 
 # Secrets & local env
 .env
